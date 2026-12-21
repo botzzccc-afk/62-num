@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "private-number-62-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "observability": {
+    "enabled": true
+  },
+  // Binding Cloudflare D1 (Free tier).
+  // Ganti database_id dengan ID asli setelah membuat database D1 di Dashboard Cloudflare.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "private-number-62-db",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Variabel publik non-rahasia saja.
+  // Rahasia (PROVIDER_API_KEY, PROVIDER_API_SECRET, PROVIDER_WEBHOOK_TOKEN) WAJIB diset
+  // melalui Dashboard Cloudflare -> Settings -> Variables and Secrets (Encrypted / Secret)
+  // atau via `wrangler secret put <NAMA_SECRET>`.
+  "vars": {
+    "FIREBASE_PROJECT_ID": "gen-lang-client-0300799252",
+    "PROVIDER_ADAPTER": "none_configured",
+    "ALLOWED_ORIGINS": ""
+  }
+}

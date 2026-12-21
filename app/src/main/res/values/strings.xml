@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">Private Number +62</string>
+    <string name="brand_tagline">Pengelola Nomor Virtual Indonesia</string>
+    <string name="auth_headline">Privasi Nomor +62\nDalam Satu Kendali</string>
+    <string name="auth_subtitle">Masuk dengan akun Google pribadi Anda untuk mengelola nomor eksklusif, memantau inbox SMS real-time, dan melindungi kode OTP.</string>
+    <string name="auth_sign_in_google">Masuk dengan Google</string>
+    <string name="auth_security_note">Data SMS &amp; nomor diisolasi per UID. Tidak ada nomor publik atau pesan buatan.</string>
+    <string name="nav_dashboard">Beranda</string>
+    <string name="nav_inbox">Inbox</string>
+    <string name="nav_history">Riwayat</string>
+    <string name="nav_privacy">Privasi</string>
+    <string name="provider_unavailable_title">Penyedia Belum Tersedia</string>
+    <string name="provider_unavailable_body">Saat ini belum ada penyedia resmi nomor Indonesia (+62) yang memenuhi syarat gratis, permanen, dan eksklusif. Kami tidak pernah membuat nomor palsu.</string>
+    <string name="cta_request_number">Ajukan Nomor +62</string>
+    <string name="cta_view_adapter_docs">Detail Adapter</string>
+</resources>

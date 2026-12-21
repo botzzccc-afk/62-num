@@ -1,0 +1,7 @@
+# Gunakan file `.dev.vars` (sudah di-.gitignore) hanya untuk pengujian lokal dengan Wrangler.
+# Di produksi Cloudflare Workers, atur nilai berikut sebagai Encrypted Secret di:
+# Dashboard Cloudflare -> Workers & Pages -> private-number-62-worker -> Settings -> Variables and Secrets
+
+PROVIDER_API_KEY=
+PROVIDER_API_SECRET=
+PROVIDER_WEBHOOK_TOKEN=

@@ -1,0 +1,430 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil pengguna pribadi dan preferensi privasi akun Private Number +62.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID Firebase Auth pemilik akun (immutable)."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Nama tampilan akun pengguna."
+        },
+        "email": {
+          "type": "string",
+          "description": "Alamat email Google terverifikasi milik pengguna."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "URL foto profil opsional dari penyedia autentikasi."
+        },
+        "maskOtpByDefault": {
+          "type": "boolean",
+          "description": "Sembunyikan digit kode OTP secara default hingga dibuka pengguna."
+        },
+        "maskNumbersOnDashboard": {
+          "type": "boolean",
+          "description": "Samarkan digit tengah nomor +62 pada tampilan dashboard."
+        },
+        "hideMessagePreview": {
+          "type": "boolean",
+          "description": "Sembunyikan isi pratinjau SMS di daftar inbox."
+        },
+        "autoDeleteDays": {
+          "type": "integer",
+          "description": "Kebijakan retensi otomatis riwayat SMS (0=tidak otomatis, 7, 30, 90 hari)."
+        },
+        "otpHighlightEnabled": {
+          "type": "boolean",
+          "description": "Aktifkan deteksi dan penandaan kode OTP secara otomatis."
+        },
+        "privacyAuditEnabled": {
+          "type": "boolean",
+          "description": "Simpan catatan aktivitas keamanan dan perubahan privasi."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembuatan profil. Wajib diisi dengan FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan terakhir. Wajib diisi dengan FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "email",
+        "maskOtpByDefault",
+        "maskNumbersOnDashboard",
+        "hideMessagePreview",
+        "autoDeleteDays",
+        "otpHighlightEnabled",
+        "privacyAuditEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VirtualNumber": {
+      "title": "VirtualNumber",
+      "description": "Nomor virtual Indonesia (+62) eksklusif yang hanya dapat disediakan oleh backend Cloud Functions resmi.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID pemilik nomor eksklusif."
+        },
+        "e164Number": {
+          "type": "string",
+          "description": "Nomor dalam format E.164 (+62...)."
+        },
+        "providerKey": {
+          "type": "string",
+          "description": "Kunci adapter penyedia resmi di backend."
+        },
+        "providerName": {
+          "type": "string",
+          "description": "Nama penyedia resmi yang mengalokasikan nomor."
+        },
+        "numberType": {
+          "type": "string",
+          "enum": ["TEMPORARY", "DEDICATED_RENTED", "UNSUPPORTED"],
+          "description": "Jenis kepemilikan jujur dari penyedia; tidak mengklaim permanen jika sementara."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "INACTIVE", "EXPIRED"],
+          "description": "Status aktif, tidak aktif, atau kedaluwarsa."
+        },
+        "exclusive": {
+          "type": "boolean",
+          "description": "Menandakan nomor privat tidak digunakan bersama pengguna lain."
+        },
+        "inboundSmsSupported": {
+          "type": "boolean",
+          "description": "Menandakan apakah penyedia mendukung SMS masuk resmi."
+        },
+        "whatsappEligible": {
+          "type": "boolean",
+          "description": "Hanya true bila ada bukti dukungan resmi dari penyedia."
+        },
+        "whatsappSupportStatus": {
+          "type": "string",
+          "enum": ["UNVERIFIED", "NOT_SUPPORTED", "OFFICIAL_VERIFIED"],
+          "description": "Status bukti resmi dukungan WhatsApp dari penyedia."
+        },
+        "whatsappEvidenceReference": {
+          "type": "string",
+          "description": "Referensi bukti resmi provider bila terverifikasi."
+        },
+        "label": {
+          "type": "string",
+          "description": "Label deskriptif nomor."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu kedaluwarsa nomor jika bersifat sewa/sementara."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu alokasi dari server."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan status dari server."
+        }
+      },
+      "required": [
+        "userId",
+        "e164Number",
+        "providerKey",
+        "providerName",
+        "numberType",
+        "status",
+        "exclusive",
+        "inboundSmsSupported",
+        "whatsappEligible",
+        "whatsappSupportStatus",
+        "label",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NumberRequest": {
+      "title": "NumberRequest",
+      "description": "Permintaan alokasi nomor virtual Indonesia (+62) yang diajukan pengguna melalui adapter backend.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID pemohon (immutable)."
+        },
+        "countryCode": {
+          "type": "string",
+          "enum": ["+62"],
+          "description": "Kode negara nomor yang diminta."
+        },
+        "preferredType": {
+          "type": "string",
+          "enum": ["PERMANENT_FREE", "EXCLUSIVE_DEDICATED"],
+          "description": "Kategori syarat nomor yang diminta."
+        },
+        "purpose": {
+          "type": "string",
+          "description": "Tujuan penggunaan nomor (non-WhatsApp publik)."
+        },
+        "providerKey": {
+          "type": "string",
+          "description": "Identitas adapter penyedia yang dituju."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING_PROVIDER", "PROCESSING", "PROVIDER_NOT_CONFIGURED", "UNAVAILABLE", "CANCELLED", "FULFILLED"],
+          "description": "Status antrean permintaan nomor."
+        },
+        "statusNote": {
+          "type": "string",
+          "description": "Penjelasan jujur ketersediaan penyedia."
+        },
+        "allocatedNumberId": {
+          "type": "string",
+          "description": "ID dokumen VirtualNumber hasil alokasi resmi (diisi backend saat FULFILLED)."
+        },
+        "processingStartedAtMs": {
+          "type": "integer",
+          "description": "Waktu epoch ms penguncian PROCESSING untuk deteksi stale recovery."
+        },
+        "processingAttempt": {
+          "type": "integer",
+          "description": "Jumlah percobaan eksekusi backend terhadap permintaan ini."
+        },
+        "lastError": {
+          "type": "string",
+          "description": "Kode error aman terakhir tanpa kredensial atau isi pesan."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pengajuan. Wajib diisi dengan FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu perubahan status. Wajib diisi dengan FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "countryCode",
+        "preferredType",
+        "purpose",
+        "providerKey",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SmsMessage": {
+      "title": "SmsMessage",
+      "description": "Pesan SMS masuk dari webhook resmi penyedia backend; tidak dapat dikarang oleh klien.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID pemilik pesan."
+        },
+        "virtualNumberId": {
+          "type": "string",
+          "description": "ID dokumen VirtualNumber penerima."
+        },
+        "recipientNumber": {
+          "type": "string",
+          "description": "Nomor tujuan (+62...)."
+        },
+        "sender": {
+          "type": "string",
+          "description": "Identitas pengirim SMS dari penyedia resmi."
+        },
+        "body": {
+          "type": "string",
+          "description": "Isi pesan SMS asli."
+        },
+        "detectedOtp": {
+          "type": "string",
+          "description": "Kode OTP yang terdeteksi secara deterministik dari isi pesan."
+        },
+        "hasOtp": {
+          "type": "boolean",
+          "description": "Penanda apakah pesan mengandung kode OTP."
+        },
+        "read": {
+          "type": "boolean",
+          "description": "Status sudah dibaca."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Status diarsipkan ke riwayat."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Status disematkan oleh pemilik akun."
+        },
+        "providerMessageId": {
+          "type": "string",
+          "description": "ID unik pesan dari webhook penyedia."
+        },
+        "receivedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu penerimaan SMS di backend."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu penyimpanan di Firestore."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan flag baca/arsip."
+        }
+      },
+      "required": [
+        "userId",
+        "virtualNumberId",
+        "recipientNumber",
+        "sender",
+        "body",
+        "hasOtp",
+        "read",
+        "archived",
+        "pinned",
+        "providerMessageId",
+        "receivedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PrivacyAuditLog": {
+      "title": "PrivacyAuditLog",
+      "description": "Catatan aktivitas keamanan & privasi milik akun pengguna.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID pemilik log."
+        },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "LOGIN",
+            "PRIVACY_UPDATED",
+            "NUMBER_REQUESTED",
+            "REQUEST_CANCELLED",
+            "HISTORY_CLEARED",
+            "SMS_DELETED",
+            "ADAPTER_CHECKED"
+          ],
+          "description": "Kategori kejadian privasi."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Ringkasan kejadian singkat dalam Bahasa Indonesia."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu kejadian. Wajib diisi dengan FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "eventType", "summary", "createdAt"]
+    },
+    "NumberRegistry": {
+      "title": "NumberRegistry",
+      "description": "Indeks kepemilikan nomor Indonesia (+62) E.164 otoritatif khusus backend Admin SDK.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "virtualNumberId": { "type": "string" },
+        "e164Number": { "type": "string" },
+        "providerKey": { "type": "string" },
+        "providerName": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE", "EXPIRED"] },
+        "exclusive": { "type": "boolean" },
+        "inboundSmsSupported": { "type": "boolean" },
+        "whatsappEligible": { "type": "boolean" },
+        "whatsappSupportStatus": { "type": "string", "enum": ["UNVERIFIED", "NOT_SUPPORTED", "OFFICIAL_VERIFIED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "virtualNumberId", "e164Number", "providerKey", "providerName", "status", "exclusive", "inboundSmsSupported", "whatsappEligible", "whatsappSupportStatus", "createdAt", "updatedAt"]
+    },
+    "WebhookEvent": {
+      "title": "WebhookEvent",
+      "description": "Ledger idempotency webhook SMS masuk khusus backend Admin SDK (tanpa isi pesan/OTP).",
+      "type": "object",
+      "properties": {
+        "providerKey": { "type": "string" },
+        "providerMessageId": { "type": "string" },
+        "messageDocId": { "type": "string" },
+        "processedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["providerKey", "providerMessageId", "messageDocId", "processedAt"]
+    },
+    "RateLimitState": {
+      "title": "RateLimitState",
+      "description": "Status rate limiting permintaan nomor per UID khusus backend Admin SDK.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "windowStartMs": { "type": "integer" },
+        "lastRequestMs": { "type": "integer" },
+        "count": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "windowStartMs", "lastRequestMs", "count", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil pengguna pribadi dan preferensi privasi, terisolasi per UID."
+    },
+    "/users/{userId}/virtualNumbers/{numberId}": {
+      "schema": { "$ref": "#/entities/VirtualNumber" },
+      "description": "Daftar nomor virtual Indonesia (+62) milik pengguna; hanya backend resmi yang boleh menulis."
+    },
+    "/users/{userId}/numberRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/NumberRequest" },
+      "description": "Antrean permintaan nomor virtual (+62) pengguna."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SmsMessage" },
+      "description": "Inbox SMS real-time dan riwayat SMS milik pengguna; hanya backend webhook yang boleh membuat pesan."
+    },
+    "/users/{userId}/privacyLogs/{logId}": {
+      "schema": { "$ref": "#/entities/PrivacyAuditLog" },
+      "description": "Log aktivitas privasi dan keamanan akun pengguna (append-only)."
+    },
+    "/numberRegistry/{registryId}": {
+      "schema": { "$ref": "#/entities/NumberRegistry" },
+      "description": "Registry kepemilikan nomor E.164 khusus backend Admin SDK (client deny-all)."
+    },
+    "/webhookEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/WebhookEvent" },
+      "description": "Ledger deduplikasi webhook SMS khusus backend Admin SDK (client deny-all)."
+    },
+    "/rateLimits/{limitId}": {
+      "schema": { "$ref": "#/entities/RateLimitState" },
+      "description": "Kuota rate limit permintaan nomor khusus backend Admin SDK (client deny-all)."
+    }
+  }
+}

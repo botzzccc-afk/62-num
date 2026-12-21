@@ -1,0 +1,212 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable hardened helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Schema Validators ---
+    function isValidUserProfile(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             data.email is string && data.email.size() <= 150 &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             data.maskOtpByDefault is bool &&
+             data.maskNumbersOnDashboard is bool &&
+             data.hideMessagePreview is bool &&
+             data.autoDeleteDays is int &&
+             (data.autoDeleteDays in [0, 7, 30, 90]) &&
+             data.otpHighlightEnabled is bool &&
+             data.privacyAuditEnabled is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidNumberRequest(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.countryCode == '+62' &&
+             data.preferredType is string &&
+             (data.preferredType in ['PERMANENT_FREE', 'EXCLUSIVE_DEDICATED']) &&
+             data.purpose is string && data.purpose.size() >= 3 && data.purpose.size() <= 120 &&
+             data.providerKey is string && data.providerKey.size() >= 3 && data.providerKey.size() <= 60 &&
+             data.status is string &&
+             (data.status in ['PENDING_PROVIDER', 'PROCESSING', 'PROVIDER_NOT_CONFIGURED', 'UNAVAILABLE', 'CANCELLED', 'FULFILLED']) &&
+             (!('statusNote' in data) || (data.statusNote is string && data.statusNote.size() <= 240)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSmsMessageFlags(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.read is bool &&
+             data.archived is bool &&
+             data.pinned is bool &&
+             data.updatedAt is timestamp &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPrivacyLog(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.eventType is string &&
+             (data.eventType in [
+               'LOGIN',
+               'PRIVACY_UPDATED',
+               'NUMBER_REQUESTED',
+               'REQUEST_CANCELLED',
+               'HISTORY_CLEARED',
+               'SMS_DELETED',
+               'ADAPTER_CHECKED'
+             ]) &&
+             data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 160 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'email',
+                         'maskOtpByDefault', 'maskNumbersOnDashboard', 'hideMessagePreview',
+                         'autoDeleteDays', 'otpHighlightEnabled', 'privacyAuditEnabled',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'photoUrl',
+                         'maskOtpByDefault', 'maskNumbersOnDashboard', 'hideMessagePreview',
+                         'autoDeleteDays', 'otpHighlightEnabled', 'privacyAuditEnabled',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'photoUrl',
+                         'maskOtpByDefault', 'maskNumbersOnDashboard', 'hideMessagePreview',
+                         'autoDeleteDays', 'otpHighlightEnabled', 'privacyAuditEnabled',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // --- /users/{userId}/virtualNumbers/{numberId} ---
+      // Client cannot fabricate virtual numbers; only verified backend Cloud Functions (Admin SDK) write here.
+      match /virtualNumbers/{numberId} {
+        allow get: if isOwner(userId) && isValidId(numberId);
+        allow list: if isOwner(userId);
+        allow create, update, delete: if false;
+      }
+
+      // --- /users/{userId}/numberRequests/{requestId} ---
+      // Client cannot create requests directly; must go through Callable Function requestIndonesianNumber.
+      match /numberRequests/{requestId} {
+        allow get: if isOwner(userId) && isValidId(requestId);
+        allow list: if isOwner(userId);
+        allow create: if false;
+
+        // Terminal state lock: owner can ONLY cancel a PENDING_PROVIDER request.
+        allow update: if isOwner(userId) &&
+                         isValidId(requestId) &&
+                         isValidNumberRequest(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         existing().status == 'PENDING_PROVIDER' &&
+                         incoming().status == 'CANCELLED' &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status', 'statusNote', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(requestId);
+      }
+
+      // --- /users/{userId}/messages/{messageId} ---
+      // Client cannot fabricate SMS or OTPs; only verified backend webhooks (Admin SDK) create messages.
+      match /messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId);
+        allow create: if false;
+
+        allow update: if isOwner(userId) &&
+                         isValidId(messageId) &&
+                         isValidSmsMessageFlags(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'read', 'archived', 'pinned', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+
+      // --- /users/{userId}/privacyLogs/{logId} ---
+      match /privacyLogs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(logId) &&
+                         incoming().keys().hasAll(['userId', 'eventType', 'summary', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'eventType', 'summary', 'createdAt']) &&
+                         isValidPrivacyLog(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+    }
+
+    // --- Server-only operational collections (Admin SDK only) ---
+    match /numberRegistry/{registryId} {
+      allow read, write: if false;
+    }
+
+    match /webhookEvents/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /rateLimits/{limitId} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Private Number +62",
+  "description": "Pengelola nomor virtual Indonesia (+62) dengan akun pribadi, inbox SMS real-time, deteksi OTP otomatis, dan pengaturan privasi akun.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
