@@ -1,0 +1,14 @@
+{
+  "name": "private-number-62",
+  "private": true,
+  "version": "1.0.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "npm --prefix backend/cloudflare ci && npm --prefix backend/cloudflare run typecheck && npm --prefix backend/cloudflare run build",
+    "typecheck": "npm --prefix backend/cloudflare run typecheck",
+    "test": "npm --prefix backend/cloudflare test",
+    "deploy": "npm --prefix backend/cloudflare run deploy"
+  }
+}
