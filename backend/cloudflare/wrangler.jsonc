@@ -12,7 +12,7 @@
     {
       "binding": "DB",
       "database_name": "private-number-62-db",
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "database_id": ""database_id": "815a5ed5-d14f-42e5-8db3-9b1ea86a33ad",
       "migrations_dir": "migrations"
     }
   ],
