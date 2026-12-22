@@ -175,6 +175,7 @@ export interface VerifiedFirebaseUser {
 
 export interface ValidatedNumberRequestInput {
   requestId: string;
+  countryCode: string;
   preferredType: PreferredNumberType;
   purpose: string;
   providerKey: string;

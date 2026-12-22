@@ -317,7 +317,7 @@ async function handleRequestIndonesianNumber(
     return jsonResponse(400, { error: parsed.message }, request, env);
   }
 
-  const { requestId, preferredType, purpose } = parsed.value;
+  const { requestId, countryCode, preferredType, purpose } = parsed.value;
   // Jika klien lama mengirim nilai default "none_configured" sementara operator telah
   // mengaktifkan adapter server (mis. "voipbin"), arahkan ke adapter server aktif.
   const providerKey =
@@ -459,12 +459,13 @@ async function handleRequestIndonesianNumber(
            id, user_id, country_code, preferred_type, purpose, provider_key,
            status, status_note, processing_started_at_ms, processing_attempt,
            created_at, updated_at
-         ) VALUES (?, ?, '+62', ?, ?, ?, 'PROCESSING', ?, ?, 1, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, 'PROCESSING', ?, ?, 1, ?, ?)
          ON CONFLICT (user_id, id) DO NOTHING`
       )
       .bind(
         requestId,
         uid,
+        countryCode,
         preferredType,
         purpose,
         providerKey,

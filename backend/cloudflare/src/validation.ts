@@ -51,6 +51,8 @@ const ALLOWED_CLIENT_AUDIT_EVENTS = new Set<PrivacyEventType>([
 const SAFE_DOC_ID_REGEX = /^[a-zA-Z0-9_\-]+$/;
 const SAFE_PROVIDER_KEY_REGEX = /^[a-z0-9_\-]+$/;
 const SAFE_PROVIDER_MSG_ID_REGEX = /^[a-zA-Z0-9._:\-]+$/;
+// ITU-T E.164 country calling code: '+' diikuti 1..3 digit dengan digit pertama non-nol.
+const E164_COUNTRY_CODE_REGEX = /^\+[1-9][0-9]{0,2}$/;
 // ITU-T E.164 Indonesia (+62) diikuti digit pertama non-nol dan 7..12 digit.
 const INDONESIA_E164_REGEX = /^\+62[1-9][0-9]{7,12}$/;
 // Nomor virtual/pengujian internal VoIPBIN berawalan +899 (bukan SMS seluler eksternal).
@@ -84,6 +86,15 @@ export function isValidProviderReferenceId(raw: string): boolean {
     raw.trim().length <= LIMITS.PROVIDER_REF_ID_MAX &&
     SAFE_PROVIDER_MSG_ID_REGEX.test(raw.trim())
   );
+}
+
+export function normalizeE164CountryCode(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  const compact = raw.trim();
+  if (!E164_COUNTRY_CODE_REGEX.test(compact)) {
+    return null;
+  }
+  return compact;
 }
 
 export function normalizeIndonesianE164(raw: string): string | null {
@@ -425,10 +436,26 @@ export function validateNumberRequestInput(
     return { ok: false, message: "providerKey tidak valid." };
   }
 
+  let countryCode = "+62";
+  if (raw.countryCode !== undefined && raw.countryCode !== null && raw.countryCode !== "") {
+    if (typeof raw.countryCode !== "string") {
+      return { ok: false, message: "countryCode harus berupa string kode negara E.164 (contoh: +62, +1)." };
+    }
+    const normalizedCc = normalizeE164CountryCode(raw.countryCode);
+    if (!normalizedCc) {
+      return {
+        ok: false,
+        message: "countryCode wajib berformat kode negara E.164 (+ diikuti 1–3 digit, contoh: +62, +1, +44).",
+      };
+    }
+    countryCode = normalizedCc;
+  }
+
   return {
     ok: true,
     value: {
       requestId,
+      countryCode,
       preferredType,
       purpose: purposeRaw,
       providerKey: providerKeyRaw,

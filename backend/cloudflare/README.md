@@ -15,11 +15,12 @@ backend/cloudflare/
 ├── .dev.vars.example           # Contoh secret lokal Wrangler (tanpa nilai rahasia)
 ├── migrations/
 │   ├── 0001_init.sql           # Migration schema D1 awal
-│   └── 0002_auto_replacement.sql # Migration Auto Number Replacement & notifikasi
-├── schema.sql                  # Salinan SQL lengkap untuk tempel langsung di D1 Console
+│   ├── 0002_auto_replacement.sql # Migration Auto Number Replacement & notifikasi
+│   └── 0003_international_country_support.sql # Dukungan kode negara internasional E.164
+├── schema.sql                  # Snapshot schema lengkap (0001 + 0002 + 0003)
 ├── src/
 │   ├── types.ts                # Tipe Env, D1 row, adapter, dan payload tervalidasi
-│   ├── validation.ts           # Validasi E.164 +62, payload bounds, SHA-256, HMAC, OTP, rate limit
+│   ├── validation.ts           # Validasi E.164 (+62 & kode negara global), payload bounds, HMAC, OTP, rate limit
 │   ├── firebaseAuth.ts         # Verifikasi kriptografis Firebase ID Token (RS256 via Web Crypto)
 │   ├── adapters.ts             # Kontrak multi-provider & evaluasi kelayakan gratis SMS PSTN
 │   ├── voipbinAdapter.ts       # Adapter VoIPBIN virtual +899 (non-SMS seluler)
@@ -27,6 +28,7 @@ backend/cloudflare/
 │   ├── db.ts                   # Query D1 berparameter terisolasi per user_id
 │   └── index.ts                # Router HTTPS Worker, Cron Trigger & seluruh endpoint API
 └── tests/
+    ├── migrations.test.cjs     # Uji migrasi kosong/0001/0001+0002, paritas schema, rollback, internasional
     ├── worker.test.cjs         # Uji Node 22 + node:sqlite nyata + RSA-2048 JWT + HMAC webhook
     ├── voipbin.test.cjs        # Uji jujur adapter VoIPBIN +899 & releaseNumber()
     └── replacement.test.cjs    # Uji auto-replacement, aturan biaya, konkurensi & kepemilikan

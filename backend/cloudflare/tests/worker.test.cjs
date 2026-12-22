@@ -23,6 +23,10 @@ const MIGRATION_0002_SQL = fs.readFileSync(
   path.join(__dirname, "..", "migrations", "0002_auto_replacement.sql"),
   "utf8"
 );
+const MIGRATION_0003_SQL = fs.readFileSync(
+  path.join(__dirname, "..", "migrations", "0003_international_country_support.sql"),
+  "utf8"
+);
 
 /**
  * Adapter D1 tipis berbasis SQLite nyata (node:sqlite) agar seluruh constraint
@@ -33,6 +37,7 @@ function createSqliteD1() {
   sqlite.exec("PRAGMA foreign_keys = ON;");
   sqlite.exec(MIGRATION_SQL);
   sqlite.exec(MIGRATION_0002_SQL);
+  sqlite.exec(MIGRATION_0003_SQL);
 
   function makeStatement(sql, bound = []) {
     return {

@@ -27,12 +27,17 @@ const MIGRATION_0002 = fs.readFileSync(
   path.join(__dirname, "..", "migrations", "0002_auto_replacement.sql"),
   "utf8"
 );
+const MIGRATION_0003 = fs.readFileSync(
+  path.join(__dirname, "..", "migrations", "0003_international_country_support.sql"),
+  "utf8"
+);
 
 function createSqliteD1() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec("PRAGMA foreign_keys = ON;");
   sqlite.exec(MIGRATION_0001);
   sqlite.exec(MIGRATION_0002);
+  sqlite.exec(MIGRATION_0003);
 
   function makeStatement(sql, bound = []) {
     return {
