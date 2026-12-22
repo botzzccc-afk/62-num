@@ -117,7 +117,7 @@ object NumberRequestCallableHelper {
             RequestStatus.PROCESSING ->
                 "Permintaan sedang diproses di backend$replaySuffix. Status terbaru akan tampil real-time di Dashboard."
             RequestStatus.PENDING_PROVIDER ->
-                "Permintaan tercatat dan menunggu penyedia resmi ($replaySuffix).".replace(" ()", "")
+                "Permintaan tercatat dan menunggu penyedia resmi$replaySuffix."
             RequestStatus.UNAVAILABLE ->
                 result.statusNote
                     ?: "Layanan penyedia nomor +62 saat ini belum tersedia. Tidak ada nomor palsu dibuat."

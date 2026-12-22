@@ -7,6 +7,8 @@ import com.example.data.adapter.NumberProviderRegistry
 import com.example.data.firestore.PrivateNumberRepository
 import com.example.data.functions.NumberRequestCallableHelper
 import com.example.data.functions.NumberRequestCallableResult
+import com.example.data.model.AppNotification
+import com.example.data.model.NumberReplacementJob
 import com.example.data.model.NumberRequest
 import com.example.data.model.PreferredNumberType
 import com.example.data.model.PrivacyAuditLog
@@ -89,6 +91,12 @@ class MainViewModel(
 
     val privacyLogs: StateFlow<UiState<List<PrivacyAuditLog>>> =
         repository.observePrivacyLogs(currentUserId).toUiStateFlow()
+
+    val replacementJobs: StateFlow<UiState<List<NumberReplacementJob>>> =
+        repository.observeReplacementJobs(currentUserId).toUiStateFlow()
+
+    val notifications: StateFlow<UiState<List<AppNotification>>> =
+        repository.observeNotifications(currentUserId).toUiStateFlow()
 
     private val _selectedInboxFilter = MutableStateFlow(InboxFilter.ALL)
     val selectedInboxFilter: StateFlow<InboxFilter> = _selectedInboxFilter.asStateFlow()
@@ -266,6 +274,50 @@ class MainViewModel(
     fun recordAdapterInspection() {
         viewModelScope.launch {
             repository.logAdapterChecked()
+        }
+    }
+
+    fun toggleAutoReplace(numberId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            repository.setNumberAutoReplace(numberId, enabled)
+                .onSuccess {
+                    _feedbackMessage.value = if (enabled) {
+                        "Pergantian nomor otomatis diaktifkan."
+                    } else {
+                        "Pergantian nomor otomatis dinonaktifkan."
+                    }
+                }
+                .onFailure { err ->
+                    _feedbackMessage.value = "Gagal memperbarui auto-ganti: ${err.localizedMessage ?: "Terjadi kesalahan."}"
+                }
+            _isActionBusy.value = false
+        }
+    }
+
+    fun requestNumberReplacement(numberId: String) {
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            repository.requestNumberReplacement(numberId)
+                .onSuccess { res ->
+                    _feedbackMessage.value = "${res.status}: ${res.statusNote}"
+                }
+                .onFailure { err ->
+                    _feedbackMessage.value = err.localizedMessage ?: "Gagal memeriksa nomor pengganti."
+                }
+            _isActionBusy.value = false
+        }
+    }
+
+    fun markNotificationRead(notificationId: String) {
+        viewModelScope.launch {
+            repository.markNotificationRead(notificationId)
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        viewModelScope.launch {
+            repository.markAllNotificationsRead()
         }
     }
 }

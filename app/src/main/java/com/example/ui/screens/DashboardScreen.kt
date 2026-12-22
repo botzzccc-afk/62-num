@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,6 +37,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,8 +55,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.functions.NumberRequestCallableHelper
+import com.example.data.model.AppNotification
 import com.example.data.model.NumberRequest
 import com.example.data.model.NumberStatus
+import com.example.data.model.ReplacementStatus
 import com.example.data.model.RequestStatus
 import com.example.data.model.SmsMessage
 import com.example.data.model.UserProfile
@@ -90,11 +96,15 @@ fun DashboardScreen(
     numbersState: UiState<List<VirtualNumber>>,
     requestsState: UiState<List<NumberRequest>>,
     messagesState: UiState<List<SmsMessage>>,
+    notificationsState: UiState<List<AppNotification>>,
     requestSubmissionState: RequestSubmissionState,
     isBusy: Boolean,
     onRequestNumberClick: () -> Unit,
     onOpenAdapterSheet: () -> Unit,
     onCancelRequest: (String) -> Unit,
+    onToggleAutoReplace: (String, Boolean) -> Unit,
+    onTriggerReplacement: (String) -> Unit,
+    onMarkNotificationRead: (String) -> Unit,
     onDismissSubmissionBanner: () -> Unit,
     onOpenInboxClick: () -> Unit
 ) {
@@ -102,8 +112,10 @@ fun DashboardScreen(
     val maskNumbers = profile?.maskNumbersOnDashboard ?: false
 
     val numbers = (numbersState as? UiState.Success)?.data.orEmpty()
+    val numberLookup = numbers.associateBy { it.id }
     val requests = (requestsState as? UiState.Success)?.data.orEmpty()
     val messages = (messagesState as? UiState.Success)?.data.orEmpty()
+    val unreadNotifications = (notificationsState as? UiState.Success)?.data.orEmpty().filter { !it.read }
 
     val activeCount = numbers.count { it.parsedStatus == NumberStatus.ACTIVE }
     val inactiveCount = numbers.count { it.parsedStatus == NumberStatus.INACTIVE }
@@ -248,7 +260,11 @@ fun DashboardScreen(
                                     }
                                 }
                             } else {
-                                val primaryNumber = numbers.first()
+                                val primaryNumber = numbers.firstOrNull {
+                                    it.replacedByNumberId == null && it.parsedStatus == NumberStatus.ACTIVE
+                                } ?: numbers.firstOrNull {
+                                    it.replacedByNumberId == null
+                                } ?: numbers.first()
                                 val displayNum = if (maskNumbers) {
                                     OtpDetector.maskIndonesianNumber(primaryNumber.e164Number)
                                 } else {
@@ -262,7 +278,7 @@ fun DashboardScreen(
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = "${primaryNumber.providerName} • ${primaryNumber.parsedType.labelId}",
+                                    text = "${primaryNumber.providerName} • ${primaryNumber.parsedType.labelId} • ${primaryNumber.parsedCostModel.labelId}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary
                                 )
@@ -307,6 +323,16 @@ fun DashboardScreen(
                     CallableSubmissionBanner(
                         state = requestSubmissionState,
                         onDismiss = onDismissSubmissionBanner
+                    )
+                }
+            }
+
+            // Unread Auto-Replacement Notification Banners
+            if (unreadNotifications.isNotEmpty()) {
+                items(unreadNotifications.take(3), key = { "notif_${it.id}" }) { notif ->
+                    ReplacementNotificationBanner(
+                        notification = notif,
+                        onMarkRead = { onMarkNotificationRead(notif.id) }
                     )
                 }
             }
@@ -405,7 +431,16 @@ fun DashboardScreen(
                 items(numbers, key = { it.id }) { number ->
                     VirtualNumberRowCard(
                         number = number,
-                        maskDigits = maskNumbers
+                        maskDigits = maskNumbers,
+                        isBusy = isBusy,
+                        replacedByDisplay = number.replacedByNumberId?.let { id ->
+                            numberLookup[id]?.e164Number ?: id
+                        },
+                        replacesDisplay = number.replacesNumberId?.let { id ->
+                            numberLookup[id]?.e164Number ?: id
+                        },
+                        onToggleAutoReplace = { enabled -> onToggleAutoReplace(number.id, enabled) },
+                        onTriggerReplacement = { onTriggerReplacement(number.id) }
                     )
                 }
             }
@@ -559,9 +594,69 @@ private fun StatusMetricCard(
 }
 
 @Composable
+private fun ReplacementNotificationBanner(
+    notification: AppNotification,
+    onMarkRead: () -> Unit
+) {
+    val (accent, tone, label) = when (notification.kind) {
+        "NUMBER_REPLACED" -> Triple(StatusActiveGreen, StatusTone.ACTIVE, "NOMOR DIGANTI")
+        "REPLACEMENT_FAILED" -> Triple(StatusExpiredRose, StatusTone.EXPIRED, "GAGAL DIGANTI")
+        else -> Triple(StatusInactiveAmber, StatusTone.INACTIVE, "TERTUNDA")
+    }
+    ObsidianGlassCard(
+        borderColor = accent.copy(alpha = 0.45f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("notification_banner_${notification.id}")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsActive,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    StatusPill(label = label, tone = tone)
+                }
+                TextButton(
+                    onClick = onMarkRead,
+                    modifier = Modifier.testTag("mark_notification_read_${notification.id}")
+                ) {
+                    Text("Tandai dibaca", color = SapphireBlue)
+                }
+            }
+            Text(
+                text = notification.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary
+            )
+            Text(
+                text = notification.body,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
 private fun VirtualNumberRowCard(
     number: VirtualNumber,
-    maskDigits: Boolean
+    maskDigits: Boolean,
+    isBusy: Boolean,
+    replacedByDisplay: String?,
+    replacesDisplay: String?,
+    onToggleAutoReplace: (Boolean) -> Unit,
+    onTriggerReplacement: () -> Unit
 ) {
     val statusTone = when (number.parsedStatus) {
         NumberStatus.ACTIVE -> StatusTone.ACTIVE
@@ -574,45 +669,138 @@ private fun VirtualNumberRowCard(
         number.e164Number
     }
     ObsidianGlassCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = formattedNumber,
-                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = MonoFontFamily),
-                    color = TextPrimary
-                )
-                Text(
-                    text = "${number.providerName} • ${number.parsedType.labelId}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
-                )
-                if (number.exclusive) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Eksklusif • Tidak digunakan bersama",
+                        text = formattedNumber,
+                        style = MaterialTheme.typography.titleLarge.copy(fontFamily = MonoFontFamily),
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "${number.providerName} • ${number.parsedType.labelId}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    if (number.exclusive) {
+                        Text(
+                            text = "Eksklusif • Tidak digunakan bersama",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SapphireBlue
+                        )
+                    }
+                    val smsLabel = if (number.inboundSmsSupported) "SMS Masuk: Didukung" else "SMS Masuk: Belum Terverifikasi"
+                    val pstnLabel = if (number.pstnSmsCapable) "SMS Seluler/PSTN: Didukung" else "SMS Seluler/PSTN: Tidak Didukung"
+                    val expiryStr = number.expiresAt?.toDate()?.let {
+                        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.forLanguageTag("id-ID")).format(it)
+                    } ?: "Tanpa masa berlaku tercatat"
+                    Text(
+                        text = "$smsLabel • WA: ${number.parsedWhatsappStatus.labelId}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = SapphireBlue
+                        color = TextTertiary
+                    )
+                    Text(
+                        text = "$pstnLabel • Biaya: ${number.parsedCostModel.labelId}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextTertiary
+                    )
+                    Text(
+                        text = "Masa berlaku: $expiryStr",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextTertiary
                     )
                 }
-                val smsLabel = if (number.inboundSmsSupported) "SMS Masuk: Didukung" else "SMS Masuk: Belum Terverifikasi"
-                val expiryStr = number.expiresAt?.toDate()?.let {
-                    SimpleDateFormat("dd MMM yyyy", Locale.forLanguageTag("id-ID")).format(it)
-                } ?: "Tanpa masa berlaku tercatat"
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StatusPill(label = number.parsedStatus.labelId, tone = statusTone)
+                    number.parsedReplacementStatus?.let { rStatus ->
+                        val rTone = when (rStatus) {
+                            ReplacementStatus.REPLACEMENT_PENDING -> StatusTone.INACTIVE
+                            ReplacementStatus.REPLACING -> StatusTone.PURPLE
+                            ReplacementStatus.REPLACED -> StatusTone.ACTIVE
+                            ReplacementStatus.REPLACEMENT_FAILED -> StatusTone.EXPIRED
+                        }
+                        StatusPill(label = rStatus.labelId, tone = rTone)
+                    }
+                }
+            }
+
+            if (!replacesDisplay.isNullOrBlank()) {
+                val safeDisplay = if (maskDigits && replacesDisplay.startsWith("+")) {
+                    OtpDetector.maskIndonesianNumber(replacesDisplay)
+                } else replacesDisplay
                 Text(
-                    text = "$smsLabel • WA: ${number.parsedWhatsappStatus.labelId}",
+                    text = "Pengganti dari $safeDisplay",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextTertiary
+                    color = StatusActiveGreen
                 )
+            }
+            if (!replacedByDisplay.isNullOrBlank()) {
+                val safeDisplay = if (maskDigits && replacedByDisplay.startsWith("+")) {
+                    OtpDetector.maskIndonesianNumber(replacedByDisplay)
+                } else replacedByDisplay
                 Text(
-                    text = "Masa berlaku: $expiryStr",
+                    text = "Digantikan oleh $safeDisplay (riwayat SMS lama tetap aman)",
                     style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary
+                )
+            }
+            if (!number.replacementNote.isNullOrBlank()) {
+                Text(
+                    text = number.replacementNote,
+                    style = MaterialTheme.typography.bodySmall,
                     color = TextTertiary
                 )
             }
-            StatusPill(label = number.parsedStatus.labelId, tone = statusTone)
+
+            if (number.replacedByNumberId == null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Switch(
+                            checked = number.autoReplaceEnabled,
+                            onCheckedChange = onToggleAutoReplace,
+                            enabled = !isBusy,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = TextPrimary,
+                                checkedTrackColor = ElectricPurple
+                            ),
+                            modifier = Modifier.testTag("toggle_auto_replace_${number.id}")
+                        )
+                        Text(
+                            text = "Auto-Ganti",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                    TextButton(
+                        onClick = onTriggerReplacement,
+                        enabled = !isBusy,
+                        modifier = Modifier.testTag("check_replacement_button_${number.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = SapphireBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Cek Pengganti", color = SapphireBlue)
+                    }
+                }
+            }
         }
     }
 }

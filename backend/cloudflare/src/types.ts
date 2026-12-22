@@ -12,6 +12,24 @@ export type NumberStatus = "ACTIVE" | "INACTIVE" | "EXPIRED";
 
 export type NumberType = "TEMPORARY" | "DEDICATED_RENTED" | "UNSUPPORTED";
 
+export type CostModel = "FREE" | "PAID" | "UNKNOWN";
+
+export type ReplacementStatus =
+  | "REPLACEMENT_PENDING"
+  | "REPLACING"
+  | "REPLACED"
+  | "REPLACEMENT_FAILED";
+
+export type ReplacementReason =
+  | "EXPIRING_SOON"
+  | "EXPIRED"
+  | "MANUAL_TRIGGER";
+
+export type NotificationKind =
+  | "NUMBER_REPLACED"
+  | "REPLACEMENT_PENDING"
+  | "REPLACEMENT_FAILED";
+
 export type WhatsappSupportStatus =
   | "UNVERIFIED"
   | "NOT_SUPPORTED"
@@ -24,16 +42,25 @@ export type PrivacyEventType =
   | "REQUEST_CANCELLED"
   | "HISTORY_CLEARED"
   | "SMS_DELETED"
-  | "ADAPTER_CHECKED";
+  | "ADAPTER_CHECKED"
+  | "NUMBER_REPLACED"
+  | "REPLACEMENT_PENDING"
+  | "REPLACEMENT_FAILED";
 
 export interface Env {
   DB: D1Database;
   FIREBASE_PROJECT_ID: string;
   PROVIDER_ADAPTER?: string;
   ALLOWED_ORIGINS?: string;
+  REPLACEMENT_LEAD_TIME_HOURS?: string;
   PROVIDER_API_KEY?: string;
   PROVIDER_API_SECRET?: string;
   PROVIDER_WEBHOOK_TOKEN?: string;
+  PROVIDER_WEBHOOK_SIGNING_SECRET?: string;
+  VOIPBIN_ACCESS_KEY?: string;
+  VOIPBIN_BASE_URL?: string;
+  VOIPBIN_CALL_FLOW_ID?: string;
+  VOIPBIN_MESSAGE_FLOW_ID?: string;
 }
 
 export interface ProviderCapabilities {
@@ -41,12 +68,31 @@ export interface ProviderCapabilities {
   readonly displayName: string;
   readonly configured: boolean;
   readonly supportsIndonesiaE164: boolean;
+  readonly supportsVirtualVoipbin?: boolean;
+  readonly numberPrefix?: string | null;
   readonly supportsFree: boolean;
   readonly supportsPermanent: boolean;
   readonly supportsExclusive: boolean;
   readonly supportsInboundSms: boolean;
+  // Evaluasi multi-provider lengkap untuk auto-replacement.
+  readonly canAllocateDedicated: boolean;
+  readonly supportsExternalSms: boolean;
+  readonly supportsInboundSmsWebhook: boolean;
+  readonly costModel: CostModel;
+  readonly estimatedExpiryMs: number | null;
+  readonly freeQuotaRemaining: number | null;
+  readonly supportsNumberRelease: boolean;
+  readonly webhookSignatureSupported: boolean;
   readonly whatsappOfficialProofAvailable: boolean;
   readonly whatsappEvidenceReference: string | null;
+  readonly note?: string | null;
+}
+
+export interface ProviderAvailabilityReport {
+  readonly available: boolean;
+  readonly freeQuotaRemaining: number | null;
+  readonly costModel: CostModel;
+  readonly reason: string;
 }
 
 export interface ProvisionRequestContext {
@@ -56,6 +102,26 @@ export interface ProvisionRequestContext {
   readonly purpose: string;
   readonly apiKey: string;
   readonly apiSecret: string;
+  readonly voipbinAccessKey?: string;
+  readonly voipbinBaseUrl?: string;
+  readonly voipbinCallFlowId?: string;
+  readonly voipbinMessageFlowId?: string;
+  readonly excludedNumbers?: ReadonlySet<string>;
+}
+
+export interface ReleaseNumberContext {
+  readonly userId: string;
+  readonly e164Number: string;
+  readonly providerReferenceId: string;
+  readonly apiKey: string;
+  readonly apiSecret: string;
+  readonly voipbinAccessKey?: string;
+  readonly voipbinBaseUrl?: string;
+}
+
+export interface ReleaseNumberOutcome {
+  readonly released: boolean;
+  readonly reason: string;
 }
 
 export type ProvisionOutcome =
@@ -64,6 +130,8 @@ export type ProvisionOutcome =
       readonly status: "PROVIDER_NOT_CONFIGURED" | "UNAVAILABLE";
       readonly reason: string;
       readonly providerName: string;
+      readonly retryable?: boolean;
+      readonly quotaExhausted?: boolean;
     }
   | {
       readonly allocated: true;
@@ -73,9 +141,15 @@ export type ProvisionOutcome =
       readonly numberType: "TEMPORARY" | "DEDICATED_RENTED";
       readonly exclusive: boolean;
       readonly inboundSmsSupported: boolean;
+      readonly pstnSmsCapable?: boolean;
+      readonly costModel?: CostModel;
       readonly whatsappOfficialEvidenceVerified: boolean;
       readonly whatsappEvidenceReference: string | null;
       readonly expiresAtMs?: number;
+      readonly numberPrefixType?: "INDONESIA_E164" | "VOIPBIN_VIRTUAL";
+      readonly whatsappSupportStatusOverride?: WhatsappSupportStatus;
+      readonly labelOverride?: string;
+      readonly statusNoteOverride?: string;
     };
 
 export interface NumberProviderAdapter {
@@ -83,6 +157,12 @@ export interface NumberProviderAdapter {
   provisionIndonesianNumber(
     context: ProvisionRequestContext
   ): Promise<ProvisionOutcome>;
+  checkAvailability?(
+    context: ProvisionRequestContext
+  ): Promise<ProviderAvailabilityReport>;
+  releaseNumber?(
+    context: ReleaseNumberContext
+  ): Promise<ReleaseNumberOutcome>;
 }
 
 export interface VerifiedFirebaseUser {
@@ -156,6 +236,7 @@ export interface VirtualNumberRow {
   e164_number: string;
   provider_key: string;
   provider_name: string;
+  provider_reference_id?: string | null;
   number_type: NumberType;
   status: NumberStatus;
   exclusive: number;
@@ -164,9 +245,49 @@ export interface VirtualNumberRow {
   whatsapp_support_status: WhatsappSupportStatus;
   whatsapp_evidence_reference: string | null;
   label: string;
+  cost_model?: CostModel | null;
+  pstn_sms_capable?: number | null;
+  replacement_status?: ReplacementStatus | null;
+  replacement_note?: string | null;
+  replaced_by_number_id?: string | null;
+  replaces_number_id?: string | null;
+  auto_replace_enabled?: number | null;
   expires_at: number | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface NumberReplacementJobRow {
+  id: string;
+  user_id: string;
+  old_number_id: string;
+  new_number_id: string | null;
+  status: ReplacementStatus;
+  reason: ReplacementReason;
+  preferred_provider_key: string | null;
+  attempts: number;
+  max_attempts: number;
+  next_retry_at: number | null;
+  lock_started_at: number | null;
+  last_error: string | null;
+  status_note: string | null;
+  old_number_released: number;
+  notified_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface UserNotificationRow {
+  id: string;
+  user_id: string;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  related_number_id: string | null;
+  job_id: string | null;
+  read: number;
+  created_at: number;
+  read_at: number | null;
 }
 
 export interface SmsMessageRow {

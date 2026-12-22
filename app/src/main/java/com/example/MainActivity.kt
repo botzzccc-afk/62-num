@@ -1,10 +1,14 @@
 package com.example
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -59,6 +63,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.signOutSecurely
 import com.example.data.firestore.PrivateNumberRepository
+import com.example.notifications.ReplacementNotificationHelper
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.HistoryScreen
@@ -164,6 +169,8 @@ private fun AuthenticatedShell(
     val requestsState by mainViewModel.numberRequests.collectAsStateWithLifecycle()
     val messagesState by mainViewModel.messages.collectAsStateWithLifecycle()
     val logsState by mainViewModel.privacyLogs.collectAsStateWithLifecycle()
+    val replacementJobsState by mainViewModel.replacementJobs.collectAsStateWithLifecycle()
+    val notificationsState by mainViewModel.notifications.collectAsStateWithLifecycle()
     val selectedFilter by mainViewModel.selectedInboxFilter.collectAsStateWithLifecycle()
     val searchQuery by mainViewModel.inboxSearchQuery.collectAsStateWithLifecycle()
     val isBusy by mainViewModel.isActionBusy.collectAsStateWithLifecycle()
@@ -173,8 +180,34 @@ private fun AuthenticatedShell(
     var currentTab by rememberSaveable { mutableStateOf(AppTab.DASHBOARD) }
     var showRequestSheet by remember { mutableStateOf(false) }
     var showAdapterSheet by remember { mutableStateOf(false) }
+    var hasRequestedNotifPermission by rememberSaveable { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val unread = (notificationsState as? com.example.ui.viewmodel.UiState.Success)?.data.orEmpty()
+            ReplacementNotificationHelper.notifyUnreadReplacements(context, currentUserId, unread)
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(notificationsState) {
+        val list = (notificationsState as? com.example.ui.viewmodel.UiState.Success)?.data.orEmpty()
+        val hasUnreadAlert = list.any { !it.read && (it.kind == "NUMBER_REPLACED" || it.kind == "REPLACEMENT_FAILED") }
+        if (hasUnreadAlert) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !ReplacementNotificationHelper.hasNotificationPermission(context) &&
+                !hasRequestedNotifPermission
+            ) {
+                hasRequestedNotifPermission = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                ReplacementNotificationHelper.notifyUnreadReplacements(context, currentUserId, list)
+            }
+        }
+    }
 
     LaunchedEffect(feedback) {
         val msg = feedback
@@ -293,6 +326,7 @@ private fun AuthenticatedShell(
                                 numbersState = numbersState,
                                 requestsState = requestsState,
                                 messagesState = messagesState,
+                                notificationsState = notificationsState,
                                 requestSubmissionState = requestSubmissionState,
                                 isBusy = isBusy,
                                 onRequestNumberClick = { showRequestSheet = true },
@@ -301,6 +335,9 @@ private fun AuthenticatedShell(
                                     showAdapterSheet = true
                                 },
                                 onCancelRequest = { mainViewModel.cancelNumberRequest(it) },
+                                onToggleAutoReplace = mainViewModel::toggleAutoReplace,
+                                onTriggerReplacement = mainViewModel::requestNumberReplacement,
+                                onMarkNotificationRead = mainViewModel::markNotificationRead,
                                 onDismissSubmissionBanner = mainViewModel::clearRequestSubmissionState,
                                 onOpenInboxClick = { currentTab = AppTab.INBOX }
                             )
@@ -327,6 +364,7 @@ private fun AuthenticatedShell(
                                 numbersState = numbersState,
                                 messagesState = messagesState,
                                 requestsState = requestsState,
+                                replacementJobsState = replacementJobsState,
                                 logsState = logsState,
                                 onToggleRead = mainViewModel::toggleMessageRead,
                                 onTogglePinned = mainViewModel::toggleMessagePinned,

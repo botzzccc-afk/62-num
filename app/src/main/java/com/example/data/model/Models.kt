@@ -28,6 +28,29 @@ enum class NumberType(val labelId: String) {
     }
 }
 
+enum class CostModel(val labelId: String) {
+    FREE("Gratis"),
+    PAID("Berbayar (Diblokir Otomatis)"),
+    UNKNOWN("Belum Diketahui");
+
+    companion object {
+        fun fromRaw(raw: String?): CostModel =
+            entries.firstOrNull { it.name == raw } ?: UNKNOWN
+    }
+}
+
+enum class ReplacementStatus(val labelId: String) {
+    REPLACEMENT_PENDING("REPLACEMENT_PENDING"),
+    REPLACING("REPLACING"),
+    REPLACED("REPLACED"),
+    REPLACEMENT_FAILED("REPLACEMENT_FAILED");
+
+    companion object {
+        fun fromRaw(raw: String?): ReplacementStatus? =
+            entries.firstOrNull { it.name == raw }
+    }
+}
+
 enum class PreferredNumberType(val labelId: String, val subtitleId: String) {
     PERMANENT_FREE(
         labelId = "Gratis & Permanen (+62)",
@@ -65,7 +88,10 @@ enum class PrivacyEventType(val labelId: String) {
     REQUEST_CANCELLED("Permintaan Dibatalkan"),
     HISTORY_CLEARED("Riwayat Dibersihkan"),
     SMS_DELETED("SMS Dihapus"),
-    ADAPTER_CHECKED("Cek Adapter");
+    ADAPTER_CHECKED("Cek Adapter"),
+    NUMBER_REPLACED("Nomor Diganti"),
+    REPLACEMENT_PENDING("Pergantian Tertunda"),
+    REPLACEMENT_FAILED("Pergantian Gagal");
 
     companion object {
         fun fromRaw(raw: String?): PrivacyEventType =
@@ -118,15 +144,61 @@ data class VirtualNumber(
     val whatsappSupportStatus: String = WhatsappSupportStatus.UNVERIFIED.name,
     val whatsappEvidenceReference: String? = null,
     val label: String = "",
+    val costModel: String = CostModel.UNKNOWN.name,
+    val pstnSmsCapable: Boolean = false,
+    val replacementStatus: String? = null,
+    val replacementNote: String? = null,
+    val replacedByNumberId: String? = null,
+    val replacesNumberId: String? = null,
+    val autoReplaceEnabled: Boolean = true,
     val expiresAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val parsedStatus: NumberStatus get() = NumberStatus.fromRaw(status)
     val parsedType: NumberType get() = NumberType.fromRaw(numberType)
+    val parsedCostModel: CostModel get() = CostModel.fromRaw(costModel)
+    val parsedReplacementStatus: ReplacementStatus? get() = ReplacementStatus.fromRaw(replacementStatus)
     val parsedWhatsappStatus: WhatsappSupportStatus
         get() = WhatsappSupportStatus.fromRaw(whatsappSupportStatus)
 }
+
+@Keep
+@IgnoreExtraProperties
+data class NumberReplacementJob(
+    val id: String = "",
+    val userId: String = "",
+    val oldNumberId: String = "",
+    val newNumberId: String? = null,
+    val status: String = ReplacementStatus.REPLACEMENT_PENDING.name,
+    val reason: String = "EXPIRING_SOON",
+    val preferredProviderKey: String? = null,
+    val attempts: Long = 0L,
+    val maxAttempts: Long = 5L,
+    val nextRetryAt: Timestamp? = null,
+    val statusNote: String? = null,
+    val oldNumberReleased: Boolean = false,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+) {
+    val parsedStatus: ReplacementStatus
+        get() = ReplacementStatus.fromRaw(status) ?: ReplacementStatus.REPLACEMENT_PENDING
+}
+
+@Keep
+@IgnoreExtraProperties
+data class AppNotification(
+    val id: String = "",
+    val userId: String = "",
+    val kind: String = "REPLACEMENT_PENDING",
+    val title: String = "",
+    val body: String = "",
+    val relatedNumberId: String? = null,
+    val jobId: String? = null,
+    val read: Boolean = false,
+    val createdAt: Timestamp? = null,
+    val readAt: Timestamp? = null
+)
 
 @Keep
 @IgnoreExtraProperties

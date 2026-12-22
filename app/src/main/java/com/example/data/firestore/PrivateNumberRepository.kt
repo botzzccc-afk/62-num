@@ -5,6 +5,8 @@ import com.example.BuildConfig
 import com.example.data.adapter.NumberProviderRegistry
 import com.example.data.functions.NumberRequestCallableHelper
 import com.example.data.functions.NumberRequestCallableResult
+import com.example.data.model.AppNotification
+import com.example.data.model.NumberReplacementJob
 import com.example.data.model.NumberRequest
 import com.example.data.model.PreferredNumberType
 import com.example.data.model.PrivacyAuditLog
@@ -12,6 +14,7 @@ import com.example.data.model.PrivacyEventType
 import com.example.data.model.SmsMessage
 import com.example.data.model.UserProfile
 import com.example.data.model.VirtualNumber
+import com.example.data.worker.ReplacementTriggerResult
 import com.example.data.worker.WorkerApiClient
 import com.example.data.worker.WorkerBootstrapData
 import com.google.firebase.Firebase
@@ -141,6 +144,18 @@ class PrivateNumberRepository(
     fun observePrivacyLogs(uid: String): Flow<List<PrivacyAuditLog>> =
         observeBootstrap(uid)
             .mapNotNull { it.privacyLogs }
+            .distinctUntilChanged()
+            .catch { throw it }
+
+    fun observeReplacementJobs(uid: String): Flow<List<NumberReplacementJob>> =
+        observeBootstrap(uid)
+            .mapNotNull { it.replacementJobs }
+            .distinctUntilChanged()
+            .catch { throw it }
+
+    fun observeNotifications(uid: String): Flow<List<AppNotification>> =
+        observeBootstrap(uid)
+            .mapNotNull { it.notifications }
             .distinctUntilChanged()
             .catch { throw it }
 
@@ -320,6 +335,60 @@ class PrivateNumberRepository(
                 eventType = PrivacyEventType.ADAPTER_CHECKED,
                 summary = "Pemeriksaan adapter Worker: belum ada penyedia +62 gratis permanen yang aktif."
             )
+            refreshBootstrap(uid)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setNumberAutoReplace(numberId: String, enabled: Boolean): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            require(numberId.isNotBlank()) { "ID nomor tidak boleh kosong." }
+            workerClient.setNumberAutoReplace(numberId, enabled)
+            refreshBootstrap(uid)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun requestNumberReplacement(numberId: String): Result<ReplacementTriggerResult> {
+        return try {
+            val uid = requireUserId()
+            require(numberId.isNotBlank()) { "ID nomor tidak boleh kosong." }
+            val res = workerClient.requestNumberReplacement(numberId)
+            runCatching { refreshBootstrap(uid) }
+            Result.success(res)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markNotificationRead(notificationId: String): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            workerClient.markNotificationRead(notificationId)
+            refreshBootstrap(uid)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markAllNotificationsRead(): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            workerClient.markAllNotificationsRead()
             refreshBootstrap(uid)
             Result.success(Unit)
         } catch (e: CancellationException) {

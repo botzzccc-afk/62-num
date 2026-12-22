@@ -2,6 +2,7 @@ import {
   PROVIDER_NOT_CONFIGURED_REASON,
   ProviderAdapterRegistry,
   createDefaultProviderRegistry,
+  isEligibleForFreeExternalSmsReplacement,
   meetsStrictFreePermanentRequirements,
 } from "./adapters";
 import {
@@ -10,16 +11,25 @@ import {
   getRateLimitRow,
   listNumberRequests,
   listPrivacyLogs,
+  listReplacementJobs,
   listSmsMessages,
+  listUserNotifications,
   listVirtualNumbers,
+  mapNotificationDto,
   mapNumberRequestDto,
   mapPrivacyLogDto,
   mapProfileDto,
+  mapReplacementJobDto,
   mapSmsMessageDto,
   mapVirtualNumberDto,
   updateUserPrivacy,
 } from "./db";
 import { AuthError, FirebaseIdTokenVerifier } from "./firebaseAuth";
+import {
+  executeReplacementJob,
+  queueReplacementJob,
+  runAutoReplacementSweep,
+} from "./replacement";
 import type {
   Env,
   NumberRequestRow,
@@ -42,12 +52,19 @@ import {
   isValidDocId,
   isValidProviderReferenceId,
   normalizeIndonesianE164,
+  normalizeVoipbinVirtualNumber,
   timingSafeTokenEqual,
   validateClientAuditEventInput,
   validateNumberRequestInput,
   validatePrivacySettingsInput,
   validateSmsWebhookPayload,
+  verifyHmacSha256Signature,
 } from "./validation";
+import {
+  VOIPBIN_PROVIDER_KEY,
+  VOIPBIN_VIRTUAL_LABEL,
+  VOIPBIN_VIRTUAL_LIMITATION_NOTE,
+} from "./voipbinAdapter";
 
 export interface WorkerAppOptions {
   authVerifier?: FirebaseIdTokenVerifier;
@@ -57,6 +74,28 @@ export interface WorkerAppOptions {
 
 const DEFAULT_FIREBASE_PROJECT_ID = "gen-lang-client-0300799252";
 const DEFAULT_PROVIDER_ADAPTER = "none_configured";
+
+function resolveProviderStatus(env: Env): string {
+  const active = (env.PROVIDER_ADAPTER || DEFAULT_PROVIDER_ADAPTER).trim().toLowerCase();
+  if (active === VOIPBIN_PROVIDER_KEY && Boolean((env.VOIPBIN_ACCESS_KEY ?? "").trim())) {
+    return "VOIPBIN_VIRTUAL_CONFIGURED";
+  }
+  return "PROVIDER_NOT_CONFIGURED";
+}
+
+function getEffectiveCapabilities(registry: ProviderAdapterRegistry, env: Env) {
+  const hasVoipbinKey = Boolean((env.VOIPBIN_ACCESS_KEY ?? "").trim());
+  return registry.listCapabilities().map((cap) => {
+    const effective =
+      cap.key === VOIPBIN_PROVIDER_KEY ? { ...cap, configured: hasVoipbinKey } : cap;
+    const replacementEval = isEligibleForFreeExternalSmsReplacement(effective);
+    return {
+      ...effective,
+      eligibleForAutoReplacement: replacementEval.eligible,
+      autoReplacementReason: replacementEval.reason,
+    };
+  });
+}
 
 function parseAllowedOrigins(raw: string | undefined): Set<string> {
   if (!raw) return new Set();
@@ -95,7 +134,7 @@ function buildSecurityHeaders(
         "Access-Control-Allow-Headers",
         isAuthenticatedRoute
           ? "Authorization, Content-Type"
-          : "Content-Type, x-provider-token"
+          : "Content-Type, x-provider-token, x-provider-signature"
       );
     }
   }
@@ -117,7 +156,7 @@ async function readBoundedJson(
   request: Request,
   maxBytes: number
 ): Promise<
-  | { ok: true; data: unknown; byteLength: number }
+  | { ok: true; data: unknown; rawText: string; byteLength: number }
   | { ok: false; status: number; message: string }
 > {
   if (!isJsonContentType(request.headers.get("content-type"))) {
@@ -160,6 +199,7 @@ async function readBoundedJson(
     return {
       ok: true,
       data: JSON.parse(rawText),
+      rawText,
       byteLength,
     };
   } catch {
@@ -269,13 +309,22 @@ async function handleRequestIndonesianNumber(
     return jsonResponse(bodyRes.status, { error: bodyRes.message }, request, env);
   }
 
-  const defaultAdapterKey = (env.PROVIDER_ADAPTER ?? DEFAULT_PROVIDER_ADAPTER).trim();
+  const defaultAdapterKey = (env.PROVIDER_ADAPTER ?? DEFAULT_PROVIDER_ADAPTER)
+    .trim()
+    .toLowerCase();
   const parsed = validateNumberRequestInput(bodyRes.data, defaultAdapterKey);
   if (!parsed.ok) {
     return jsonResponse(400, { error: parsed.message }, request, env);
   }
 
-  const { requestId, preferredType, purpose, providerKey } = parsed.value;
+  const { requestId, preferredType, purpose } = parsed.value;
+  // Jika klien lama mengirim nilai default "none_configured" sementara operator telah
+  // mengaktifkan adapter server (mis. "voipbin"), arahkan ke adapter server aktif.
+  const providerKey =
+    parsed.value.providerKey === DEFAULT_PROVIDER_ADAPTER &&
+    defaultAdapterKey !== DEFAULT_PROVIDER_ADAPTER
+      ? defaultAdapterKey
+      : parsed.value.providerKey;
   const allocatedNumberId = await buildAllocatedNumberId(uid, requestId);
 
   // Fase 1: Cek idempotensi, rekonsiliasi nomor teralokasi, dan deteksi stale PROCESSING.
@@ -483,12 +532,20 @@ async function handleRequestIndonesianNumber(
   // Fase 5: Validasi kapabilitas adapter secara jujur sebelum memanggil API eksternal.
   const adapter = providerRegistry.resolve(providerKey);
   const caps = adapter.capabilities;
+  const isVoipbin = caps.key === VOIPBIN_PROVIDER_KEY;
+  const voipbinAccessKey = (env.VOIPBIN_ACCESS_KEY ?? "").trim();
+  const isEffectiveConfigured = isVoipbin ? voipbinAccessKey.length > 0 : caps.configured;
 
-  if (!caps.configured || !caps.supportsIndonesiaE164 || !caps.supportsInboundSms) {
+  if (
+    !isEffectiveConfigured ||
+    (!isVoipbin && (!caps.supportsIndonesiaE164 || !caps.supportsInboundSms))
+  ) {
     const note = (
-      preferredType === "PERMANENT_FREE"
-        ? PROVIDER_NOT_CONFIGURED_REASON
-        : `PROVIDER_NOT_CONFIGURED: Provider (${caps.key}) belum dikonfigurasi untuk alokasi +62 dengan SMS masuk.`
+      isVoipbin
+        ? "PROVIDER_NOT_CONFIGURED: Secret VOIPBIN_ACCESS_KEY belum dikonfigurasi di Cloudflare Workers Secrets."
+        : preferredType === "PERMANENT_FREE"
+          ? PROVIDER_NOT_CONFIGURED_REASON
+          : `PROVIDER_NOT_CONFIGURED: Provider (${caps.key}) belum dikonfigurasi untuk alokasi +62 dengan SMS masuk.`
     ).slice(0, LIMITS.STATUS_NOTE_MAX);
 
     await env.DB
@@ -507,7 +564,7 @@ async function handleRequestIndonesianNumber(
       env.DB,
       uid,
       "NUMBER_REQUESTED",
-      `Permintaan +62 (${preferredType}) diproses Worker: PROVIDER_NOT_CONFIGURED.`,
+      `Permintaan (${preferredType}) diproses Worker: PROVIDER_NOT_CONFIGURED.`,
       nowMs
     );
 
@@ -527,6 +584,7 @@ async function handleRequestIndonesianNumber(
   }
 
   if (
+    !isVoipbin &&
     preferredType === "PERMANENT_FREE" &&
     !meetsStrictFreePermanentRequirements(caps)
   ) {
@@ -559,6 +617,16 @@ async function handleRequestIndonesianNumber(
     );
   }
 
+  // Untuk VoIPBIN, saring terlebih dulu nomor yang sudah dimiliki pengguna lain di D1.
+  let excludedNumbers: Set<string> | undefined;
+  if (isVoipbin) {
+    const ownedRows = await env.DB
+      .prepare(`SELECT e164_number FROM virtual_numbers WHERE provider_key = ?`)
+      .bind(VOIPBIN_PROVIDER_KEY)
+      .all<{ e164_number: string }>();
+    excludedNumbers = new Set((ownedRows.results ?? []).map((r) => r.e164_number));
+  }
+
   // Fase 6: Panggil adapter provider resmi memakai secret Cloudflare Worker.
   let outcome: ProvisionOutcome;
   try {
@@ -569,6 +637,11 @@ async function handleRequestIndonesianNumber(
       purpose,
       apiKey: (env.PROVIDER_API_KEY ?? "").trim(),
       apiSecret: (env.PROVIDER_API_SECRET ?? "").trim(),
+      voipbinAccessKey,
+      voipbinBaseUrl: (env.VOIPBIN_BASE_URL ?? "").trim() || undefined,
+      voipbinCallFlowId: (env.VOIPBIN_CALL_FLOW_ID ?? "").trim() || undefined,
+      voipbinMessageFlowId: (env.VOIPBIN_MESSAGE_FLOW_ID ?? "").trim() || undefined,
+      excludedNumbers,
     });
   } catch (err) {
     console.error("Gagal memanggil adapter provider", {
@@ -631,15 +704,22 @@ async function handleRequestIndonesianNumber(
     );
   }
 
-  const normalizedE164 = normalizeIndonesianE164(outcome.e164Number);
+  const isVoipbinVirtualOutcome =
+    isVoipbin || outcome.numberPrefixType === "VOIPBIN_VIRTUAL";
+
+  const normalizedNumber = isVoipbinVirtualOutcome
+    ? normalizeVoipbinVirtualNumber(outcome.e164Number)
+    : normalizeIndonesianE164(outcome.e164Number);
+
   if (
-    !normalizedE164 ||
+    !normalizedNumber ||
     !outcome.exclusive ||
-    !outcome.inboundSmsSupported ||
+    (!isVoipbinVirtualOutcome && !outcome.inboundSmsSupported) ||
     !isValidProviderReferenceId(outcome.providerReferenceId)
   ) {
-    const note =
-      "Alokasi ditolak: nomor dari provider tidak lolos validasi E.164 Indonesia (+62), eksklusivitas, SMS masuk, atau ID referensi.";
+    const note = isVoipbinVirtualOutcome
+      ? "Alokasi ditolak: nomor dari VoIPBIN tidak lolos validasi format virtual (+899), eksklusivitas, atau ID referensi."
+      : "Alokasi ditolak: nomor dari provider tidak lolos validasi E.164 Indonesia (+62), eksklusivitas, SMS masuk, atau ID referensi.";
     await env.DB
       .prepare(
         `UPDATE number_requests
@@ -655,38 +735,68 @@ async function handleRequestIndonesianNumber(
     return jsonResponse(412, { error: note }, request, env);
   }
 
-  const whatsappEvidenceRef =
-    typeof outcome.whatsappEvidenceReference === "string" &&
-    outcome.whatsappEvidenceReference.trim().length > 0
+  // Defense-in-depth: nomor +899 VoIPBIN tidak boleh pernah diklaim mendukung SMS seluler eksternal atau WhatsApp.
+  const effectiveInboundSmsSupported = isVoipbinVirtualOutcome
+    ? false
+    : outcome.inboundSmsSupported;
+  const whatsappEvidenceRef = isVoipbinVirtualOutcome
+    ? null
+    : typeof outcome.whatsappEvidenceReference === "string" &&
+        outcome.whatsappEvidenceReference.trim().length > 0
       ? outcome.whatsappEvidenceReference.trim().slice(0, LIMITS.STATUS_NOTE_MAX)
       : null;
   const whatsappVerified =
-    outcome.whatsappOfficialEvidenceVerified === true && Boolean(whatsappEvidenceRef);
-  const whatsappSupportStatus: WhatsappSupportStatus = whatsappVerified
-    ? "OFFICIAL_VERIFIED"
-    : "UNVERIFIED";
+    !isVoipbinVirtualOutcome &&
+    outcome.whatsappOfficialEvidenceVerified === true &&
+    Boolean(whatsappEvidenceRef);
+  const whatsappSupportStatus: WhatsappSupportStatus = isVoipbinVirtualOutcome
+    ? "NOT_SUPPORTED"
+    : whatsappVerified
+      ? "OFFICIAL_VERIFIED"
+      : outcome.whatsappSupportStatusOverride ?? "UNVERIFIED";
+  const numberLabel = (
+    outcome.labelOverride ??
+    (isVoipbinVirtualOutcome ? VOIPBIN_VIRTUAL_LABEL : "Nomor Privat +62")
+  ).slice(0, LIMITS.LABEL_MAX);
+  const fulfilledStatusNote = (
+    outcome.statusNoteOverride ??
+    (isVoipbinVirtualOutcome
+      ? VOIPBIN_VIRTUAL_LIMITATION_NOTE
+      : `Nomor resmi dialokasikan oleh ${outcome.providerName}.`)
+  ).slice(0, LIMITS.STATUS_NOTE_MAX);
+
+  const effectiveCostModel = outcome.costModel ?? caps.costModel ?? "UNKNOWN";
+  const effectivePstnSms = isVoipbinVirtualOutcome
+    ? false
+    : outcome.pstnSmsCapable ?? Boolean(caps.supportsExternalSms && effectiveInboundSmsSupported);
 
   try {
     await env.DB.batch([
       env.DB
         .prepare(
           `INSERT INTO virtual_numbers (
-             id, user_id, e164_number, provider_key, provider_name,
+             id, user_id, e164_number, provider_key, provider_name, provider_reference_id,
              number_type, status, exclusive, inbound_sms_supported,
              whatsapp_eligible, whatsapp_support_status, whatsapp_evidence_reference,
-             label, expires_at, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 1, 1, ?, ?, ?, 'Nomor Privat +62', ?, ?, ?)`
+             label, cost_model, pstn_sms_capable, auto_replace_enabled,
+             expires_at, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 1, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
         )
         .bind(
           allocatedNumberId,
           uid,
-          normalizedE164,
+          normalizedNumber,
           caps.key,
           outcome.providerName.slice(0, LIMITS.LABEL_MAX),
+          outcome.providerReferenceId.trim(),
           outcome.numberType,
+          effectiveInboundSmsSupported ? 1 : 0,
           whatsappVerified ? 1 : 0,
           whatsappSupportStatus,
           whatsappEvidenceRef,
+          numberLabel,
+          effectiveCostModel,
+          effectivePstnSms ? 1 : 0,
           outcome.expiresAtMs ?? null,
           nowMs,
           nowMs
@@ -696,21 +806,13 @@ async function handleRequestIndonesianNumber(
           `UPDATE number_requests
            SET status = 'FULFILLED',
                allocated_number_id = ?,
+               provider_key = ?,
                status_note = ?,
                last_error = NULL,
                updated_at = ?
            WHERE user_id = ? AND id = ?`
         )
-        .bind(
-          allocatedNumberId,
-          `Nomor resmi dialokasikan oleh ${outcome.providerName}.`.slice(
-            0,
-            LIMITS.STATUS_NOTE_MAX
-          ),
-          nowMs,
-          uid,
-          requestId
-        ),
+        .bind(allocatedNumberId, caps.key, fulfilledStatusNote, nowMs, uid, requestId),
     ]);
   } catch (err) {
     const isDuplicate = isUniqueConstraintError(err);
@@ -733,6 +835,16 @@ async function handleRequestIndonesianNumber(
     return jsonResponse(isDuplicate ? 409 : 500, { error: note }, request, env);
   }
 
+  await appendPrivacyLog(
+    env.DB,
+    uid,
+    "NUMBER_REQUESTED",
+    isVoipbinVirtualOutcome
+      ? "Nomor virtual VoIPBIN (+899, non-SMS seluler) dialokasikan ke akun."
+      : `Nomor resmi +62 dialokasikan oleh ${outcome.providerName}.`,
+    nowMs
+  ).catch(() => {});
+
   return jsonResponse(
     200,
     {
@@ -740,6 +852,10 @@ async function handleRequestIndonesianNumber(
       status: "FULFILLED",
       idempotentReplay: false,
       numberId: allocatedNumberId,
+      number: normalizedNumber,
+      providerKey: caps.key,
+      inboundSmsSupported: effectiveInboundSmsSupported,
+      statusNote: fulfilledStatusNote,
       whatsappEligible: whatsappVerified,
       whatsappSupportStatus,
     },
@@ -773,6 +889,25 @@ async function handleReceiveProviderSmsWebhook(
   const bodyRes = await readBoundedJson(request, LIMITS.WEBHOOK_MAX_RAW_BYTES);
   if (!bodyRes.ok) {
     return jsonResponse(bodyRes.status, { error: bodyRes.message }, request, env, false);
+  }
+
+  // Jika PROVIDER_WEBHOOK_SIGNING_SECRET diset atau header x-provider-signature dikirim,
+  // wajib lolos verifikasi HMAC-SHA256 terhadap raw body bytes.
+  const signingSecret = (env.PROVIDER_WEBHOOK_SIGNING_SECRET ?? "").trim();
+  const suppliedSignature = (request.headers.get("x-provider-signature") ?? "").trim();
+  if (signingSecret || suppliedSignature) {
+    const sigOk =
+      Boolean(signingSecret) &&
+      (await verifyHmacSha256Signature(signingSecret, bodyRes.rawText, suppliedSignature));
+    if (!sigOk) {
+      return jsonResponse(
+        401,
+        { error: "Invalid HMAC webhook signature" },
+        request,
+        env,
+        false
+      );
+    }
   }
 
   const parsed = validateSmsWebhookPayload(bodyRes.data, bodyRes.byteLength, nowMs);
@@ -941,7 +1076,7 @@ export function createWorkerApp(options: WorkerAppOptions = {}) {
             service: "private-number-62-worker",
             runtime: "cloudflare-workers-d1",
             firebaseProjectId: env.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID,
-            providerStatus: "PROVIDER_NOT_CONFIGURED",
+            providerStatus: resolveProviderStatus(env),
           },
           request,
           env,
@@ -954,8 +1089,8 @@ export function createWorkerApp(options: WorkerAppOptions = {}) {
           200,
           {
             activeAdapterKey: env.PROVIDER_ADAPTER || DEFAULT_PROVIDER_ADAPTER,
-            providerStatus: "PROVIDER_NOT_CONFIGURED",
-            adapters: providerRegistry.listCapabilities(),
+            providerStatus: resolveProviderStatus(env),
+            adapters: getEffectiveCapabilities(providerRegistry, env),
           },
           request,
           env,
@@ -1008,12 +1143,15 @@ export function createWorkerApp(options: WorkerAppOptions = {}) {
 
         if (method === "GET" && path === "/api/bootstrap") {
           const profile = await ensureUserProfile(env.DB, user, nowMs);
-          const [numbers, requests, messages, logs] = await Promise.all([
-            listVirtualNumbers(env.DB, uid),
-            listNumberRequests(env.DB, uid),
-            listSmsMessages(env.DB, uid),
-            listPrivacyLogs(env.DB, uid),
-          ]);
+          const [numbers, requests, messages, logs, replacementJobs, notifications] =
+            await Promise.all([
+              listVirtualNumbers(env.DB, uid),
+              listNumberRequests(env.DB, uid),
+              listSmsMessages(env.DB, uid),
+              listPrivacyLogs(env.DB, uid),
+              listReplacementJobs(env.DB, uid),
+              listUserNotifications(env.DB, uid),
+            ]);
           return jsonResponse(
             200,
             {
@@ -1022,6 +1160,8 @@ export function createWorkerApp(options: WorkerAppOptions = {}) {
               numberRequests: requests.map(mapNumberRequestDto),
               messages: messages.map(mapSmsMessageDto),
               privacyLogs: logs.map(mapPrivacyLogDto),
+              replacementJobs: replacementJobs.map(mapReplacementJobDto),
+              notifications: notifications.map(mapNotificationDto),
             },
             request,
             env
@@ -1058,6 +1198,178 @@ export function createWorkerApp(options: WorkerAppOptions = {}) {
             request,
             env
           );
+        }
+
+        const autoReplaceMatch = path.match(/^\/api\/numbers\/([^/]+)\/auto-replace$/);
+        if (method === "POST" && autoReplaceMatch) {
+          const numberId = decodeURIComponent(autoReplaceMatch[1]);
+          if (!isValidDocId(numberId)) {
+            return jsonResponse(400, { error: "numberId tidak valid." }, request, env);
+          }
+          const bodyRes = await readBoundedJson(request, LIMITS.API_MAX_RAW_BYTES);
+          if (!bodyRes.ok) {
+            return jsonResponse(bodyRes.status, { error: bodyRes.message }, request, env);
+          }
+          if (!isPlainObject(bodyRes.data) || typeof bodyRes.data.enabled !== "boolean") {
+            return jsonResponse(
+              400,
+              { error: "enabled wajib berupa boolean." },
+              request,
+              env
+            );
+          }
+          const upd = await env.DB
+            .prepare(
+              `UPDATE virtual_numbers
+               SET auto_replace_enabled = ?, updated_at = ?
+               WHERE user_id = ? AND id = ?`
+            )
+            .bind(bodyRes.data.enabled ? 1 : 0, nowMs, uid, numberId)
+            .run();
+          if (upd.meta.changes === 0) {
+            return jsonResponse(
+              404,
+              { error: "Nomor tidak ditemukan pada akun ini." },
+              request,
+              env
+            );
+          }
+          return jsonResponse(
+            200,
+            { ok: true, numberId, autoReplaceEnabled: bodyRes.data.enabled },
+            request,
+            env
+          );
+        }
+
+        const requestReplaceMatch = path.match(/^\/api\/numbers\/([^/]+)\/request-replacement$/);
+        if (method === "POST" && requestReplaceMatch) {
+          const numberId = decodeURIComponent(requestReplaceMatch[1]);
+          if (!isValidDocId(numberId)) {
+            return jsonResponse(400, { error: "numberId tidak valid." }, request, env);
+          }
+          const numberRow = await env.DB
+            .prepare(`SELECT * FROM virtual_numbers WHERE user_id = ? AND id = ? LIMIT 1`)
+            .bind(uid, numberId)
+            .first<VirtualNumberRow>();
+          if (!numberRow) {
+            return jsonResponse(
+              404,
+              { error: "Nomor tidak ditemukan pada akun ini." },
+              request,
+              env
+            );
+          }
+          if (numberRow.replaced_by_number_id) {
+            return jsonResponse(
+              409,
+              { error: "Nomor ini sudah digantikan oleh nomor baru." },
+              request,
+              env
+            );
+          }
+          const queued = await queueReplacementJob(
+            env.DB,
+            numberRow,
+            "MANUAL_TRIGGER",
+            nowMs,
+            numberRow.provider_key
+          );
+          if (!queued.job) {
+            return jsonResponse(500, { error: "Gagal menjadwalkan pergantian nomor." }, request, env);
+          }
+          if (!queued.created && queued.job.old_number_id !== numberId) {
+            return jsonResponse(
+              409,
+              {
+                error: queued.note,
+                job: mapReplacementJobDto(queued.job),
+              },
+              request,
+              env
+            );
+          }
+          const execRes = await executeReplacementJob(
+            env.DB,
+            queued.job,
+            env,
+            providerRegistry,
+            nowMs,
+            { bypassRetrySchedule: true }
+          );
+          const refreshedJob = await env.DB
+            .prepare(`SELECT * FROM number_replacement_jobs WHERE id = ? LIMIT 1`)
+            .bind(queued.job.id)
+            .first();
+          return jsonResponse(
+            200,
+            {
+              ok: true,
+              status: execRes.status,
+              newNumberId: execRes.newNumberId,
+              statusNote: execRes.note,
+              job: refreshedJob ? mapReplacementJobDto(refreshedJob as never) : mapReplacementJobDto(queued.job),
+            },
+            request,
+            env
+          );
+        }
+
+        if (method === "GET" && path === "/api/replacements") {
+          const jobs = await listReplacementJobs(env.DB, uid);
+          return jsonResponse(
+            200,
+            { replacementJobs: jobs.map(mapReplacementJobDto) },
+            request,
+            env
+          );
+        }
+
+        if (method === "GET" && path === "/api/notifications") {
+          const notifications = await listUserNotifications(env.DB, uid);
+          return jsonResponse(
+            200,
+            { notifications: notifications.map(mapNotificationDto) },
+            request,
+            env
+          );
+        }
+
+        if (method === "POST" && path === "/api/notifications/read-all") {
+          const upd = await env.DB
+            .prepare(
+              `UPDATE user_notifications
+               SET read = 1, read_at = ?
+               WHERE user_id = ? AND read = 0`
+            )
+            .bind(nowMs, uid)
+            .run();
+          return jsonResponse(200, { ok: true, updated: upd.meta.changes }, request, env);
+        }
+
+        const notifReadMatch = path.match(/^\/api\/notifications\/([^/]+)\/read$/);
+        if (method === "POST" && notifReadMatch) {
+          const notificationId = decodeURIComponent(notifReadMatch[1]);
+          if (!isValidDocId(notificationId)) {
+            return jsonResponse(400, { error: "notificationId tidak valid." }, request, env);
+          }
+          const upd = await env.DB
+            .prepare(
+              `UPDATE user_notifications
+               SET read = 1, read_at = ?
+               WHERE user_id = ? AND id = ?`
+            )
+            .bind(nowMs, uid, notificationId)
+            .run();
+          if (upd.meta.changes === 0) {
+            return jsonResponse(
+              404,
+              { error: "Notifikasi tidak ditemukan." },
+              request,
+              env
+            );
+          }
+          return jsonResponse(200, { ok: true, notificationId }, request, env);
         }
 
         if (method === "GET" && path === "/api/requests") {
@@ -1248,6 +1560,28 @@ export function createWorkerApp(options: WorkerAppOptions = {}) {
           env
         );
       }
+    },
+    async scheduled(
+      _controller: ScheduledController,
+      env: Env,
+      ctx: ExecutionContext
+    ): Promise<void> {
+      ctx.waitUntil(
+        runAutoReplacementSweep(env, providerRegistry, nowMsFn()).then(
+          (summary) => {
+            console.log("Auto-replacement sweep completed", summary);
+          },
+          (err) => {
+            console.error("Auto-replacement sweep failed", {
+              errorName: err instanceof Error ? err.name : "UnknownError",
+            });
+          }
+        )
+      );
+    },
+
+    async runScheduledReplacement(env: Env) {
+      return runAutoReplacementSweep(env, providerRegistry, nowMsFn());
     },
   };
 }

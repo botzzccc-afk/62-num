@@ -34,6 +34,11 @@ export const LIMITS = {
   RATE_LIMIT_COOLDOWN_MS: 15 * 1000,
   PROCESSING_STALE_MS: 2 * 60 * 1000,
   MAX_PROCESSING_ATTEMPTS: 3,
+  REPLACEMENT_STALE_MS: 3 * 60 * 1000,
+  REPLACEMENT_DEFAULT_LEAD_TIME_HOURS: 24,
+  REPLACEMENT_MAX_ATTEMPTS: 5,
+  REPLACEMENT_BACKOFF_MINUTES: [15, 60, 180, 360, 720] as readonly number[],
+  REPLACEMENT_SWEEP_BATCH_SIZE: 25,
   MAX_LIST_LIMIT: 100,
 } as const;
 
@@ -48,6 +53,9 @@ const SAFE_PROVIDER_KEY_REGEX = /^[a-z0-9_\-]+$/;
 const SAFE_PROVIDER_MSG_ID_REGEX = /^[a-zA-Z0-9._:\-]+$/;
 // ITU-T E.164 Indonesia (+62) diikuti digit pertama non-nol dan 7..12 digit.
 const INDONESIA_E164_REGEX = /^\+62[1-9][0-9]{7,12}$/;
+// Nomor virtual/pengujian internal VoIPBIN berawalan +899 (bukan SMS seluler eksternal).
+const VOIPBIN_VIRTUAL_REGEX = /^\+899[0-9]{4,14}$/;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CONTROL_CHARS_REGEX = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
 const textEncoder = new TextEncoder();
@@ -89,6 +97,36 @@ export function normalizeIndonesianE164(raw: string): string | null {
 
 export function isValidIndonesianE164(raw: string): boolean {
   return normalizeIndonesianE164(raw) !== null;
+}
+
+export function normalizeVoipbinVirtualNumber(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  const compact = raw.trim().replace(/[\s\-().]/g, "");
+  if (!VOIPBIN_VIRTUAL_REGEX.test(compact)) {
+    return null;
+  }
+  return compact;
+}
+
+export function isValidUuid(raw: string | null | undefined): boolean {
+  return typeof raw === "string" && UUID_REGEX.test(raw.trim());
+}
+
+export function normalizeHttpsBaseUrl(
+  raw: string | null | undefined,
+  fallback: string
+): string | null {
+  const candidate = (typeof raw === "string" && raw.trim().length > 0 ? raw : fallback)
+    .trim()
+    .replace(/\/+$/, "");
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:" || !parsed.hostname) return null;
+    if (parsed.search || parsed.hash) return null;
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
 }
 
 export function isJsonContentType(contentType: string | null | undefined): boolean {
@@ -201,6 +239,47 @@ export async function timingSafeTokenEqual(
   let diff = 0;
   for (let i = 0; i < expectedDigest.length; i++) {
     diff |= expectedDigest[i] ^ actualDigest[i];
+  }
+  return diff === 0;
+}
+
+/**
+ * Verifikasi HMAC-SHA256 webhook signature (mendukung format "sha256=<hex>" atau "<hex>")
+ * secara constant-time terhadap raw body bytes.
+ */
+export async function verifyHmacSha256Signature(
+  secret: string,
+  rawBody: string,
+  signatureHeader: string
+): Promise<boolean> {
+  const cleanSecret = secret.trim();
+  const cleanHeader = signatureHeader.trim();
+  if (!cleanSecret || !cleanHeader || cleanHeader.length > LIMITS.HEADER_TOKEN_MAX) {
+    return false;
+  }
+  const hexCandidate = cleanHeader.toLowerCase().startsWith("sha256=")
+    ? cleanHeader.slice(7).trim()
+    : cleanHeader;
+  if (!/^[0-9a-f]{64}$/i.test(hexCandidate)) {
+    return false;
+  }
+  const key = await crypto.subtle.importKey(
+    "raw",
+    textEncoder.encode(cleanSecret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sigBuf = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    textEncoder.encode(rawBody)
+  );
+  const computedBytes = new Uint8Array(sigBuf);
+  let diff = 0;
+  for (let i = 0; i < 32; i++) {
+    const expectedByte = parseInt(hexCandidate.slice(i * 2, i * 2 + 2), 16);
+    diff |= computedBytes[i] ^ expectedByte;
   }
   return diff === 0;
 }

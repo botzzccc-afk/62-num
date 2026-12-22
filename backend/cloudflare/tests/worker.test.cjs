@@ -19,6 +19,10 @@ const MIGRATION_SQL = fs.readFileSync(
   path.join(__dirname, "..", "migrations", "0001_init.sql"),
   "utf8"
 );
+const MIGRATION_0002_SQL = fs.readFileSync(
+  path.join(__dirname, "..", "migrations", "0002_auto_replacement.sql"),
+  "utf8"
+);
 
 /**
  * Adapter D1 tipis berbasis SQLite nyata (node:sqlite) agar seluruh constraint
@@ -28,6 +32,7 @@ function createSqliteD1() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec("PRAGMA foreign_keys = ON;");
   sqlite.exec(MIGRATION_SQL);
+  sqlite.exec(MIGRATION_0002_SQL);
 
   function makeStatement(sql, bound = []) {
     return {
@@ -150,6 +155,7 @@ function createHarness(options = {}) {
     PROVIDER_API_KEY: options.apiKey ?? "",
     PROVIDER_API_SECRET: options.apiSecret ?? "",
     PROVIDER_WEBHOOK_TOKEN: options.webhookToken ?? WEBHOOK_SECRET,
+    PROVIDER_WEBHOOK_SIGNING_SECRET: options.webhookSigningSecret ?? "",
     ALLOWED_ORIGINS: options.allowedOrigins ?? "",
   };
 
@@ -824,4 +830,74 @@ test("Stale PROCESSING lock recovers safely and stops after MAX_PROCESSING_ATTEM
   const exhBody = await exhRes.json();
   assert.equal(exhBody.status, "UNAVAILABLE");
   assert.equal(exhBody.idempotentReplay, true);
+});
+
+test("Webhook enforces optional HMAC-SHA256 x-provider-signature when signing secret is configured", async () => {
+  const signingSecret = "test_hmac_signing_secret_0123456789abcdef";
+  const h = createHarness({ webhookSigningSecret: signingSecret });
+  const nowMs = h.nowMs();
+
+  h.db.raw
+    .prepare(
+      `INSERT INTO virtual_numbers (id, user_id, e164_number, provider_key, provider_name, number_type, status, exclusive, inbound_sms_supported, pstn_sms_capable, cost_model, whatsapp_eligible, whatsapp_support_status, label, created_at, updated_at)
+       VALUES ('num_alice_sig', 'uid_alice', '+6281255556666', 'official_dedicated_adapter', 'Test Provider', 'DEDICATED_RENTED', 'ACTIVE', 1, 1, 1, 'FREE', 0, 'UNVERIFIED', 'Nomor Privat', ?, ?)`
+    )
+    .run(nowMs, nowMs);
+
+  const rawBody = JSON.stringify({
+    providerKey: "official_dedicated_adapter",
+    providerMessageId: "evt_sig_1",
+    recipientNumber: "+6281255556666",
+    sender: "TESTBANK",
+    body: "OTP Anda 991122",
+    receivedAt: new Date(nowMs - 1000).toISOString(),
+  });
+  const validHex = crypto
+    .createHmac("sha256", signingSecret)
+    .update(rawBody)
+    .digest("hex");
+
+  // Missing signature -> 401
+  const missingRes = await h.app.fetch(
+    new Request("https://worker.example/receiveProviderSmsWebhook", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-provider-token": WEBHOOK_SECRET,
+      },
+      body: rawBody,
+    }),
+    h.env
+  );
+  assert.equal(missingRes.status, 401);
+
+  // Tampered signature -> 401
+  const badSigRes = await h.app.fetch(
+    new Request("https://worker.example/receiveProviderSmsWebhook", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-provider-token": WEBHOOK_SECRET,
+        "x-provider-signature": `sha256=${"0".repeat(64)}`,
+      },
+      body: rawBody,
+    }),
+    h.env
+  );
+  assert.equal(badSigRes.status, 401);
+
+  // Valid signature -> 201
+  const okRes = await h.app.fetch(
+    new Request("https://worker.example/receiveProviderSmsWebhook", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-provider-token": WEBHOOK_SECRET,
+        "x-provider-signature": `sha256=${validHex}`,
+      },
+      body: rawBody,
+    }),
+    h.env
+  );
+  assert.equal(okRes.status, 201);
 });

@@ -111,9 +111,14 @@ fun InboxScreen(
     val otpHighlightEnabled = profile?.otpHighlightEnabled ?: true
 
     val verifiedNumbers = (numbersState as? UiState.Success)?.data.orEmpty()
+    val numberLookup = remember(verifiedNumbers) { verifiedNumbers.associateBy { it.id } }
+    var selectedNumberId by remember { mutableStateOf<String?>(null) }
+
     val allMessages = (messagesState as? UiState.Success)?.data.orEmpty()
-    val inboxMessages = remember(allMessages, verifiedNumbers, currentUserId, selectedFilter, searchQuery) {
-        val base = allMessages.filter { !it.archived }
+    val inboxMessages = remember(allMessages, verifiedNumbers, currentUserId, selectedFilter, selectedNumberId, searchQuery) {
+        val base = allMessages
+            .filter { !it.archived }
+            .filter { selectedNumberId == null || it.virtualNumberId == selectedNumberId }
         val filtered = when (selectedFilter) {
             InboxFilter.ALL -> base
             InboxFilter.OTP -> base.filter { msg ->
@@ -211,6 +216,58 @@ fun InboxScreen(
                 }
             }
 
+            if (verifiedNumbers.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedNumberId == null,
+                            onClick = { selectedNumberId = null },
+                            label = { Text("Semua Nomor") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = PurpleGlowContainer,
+                                selectedLabelColor = SoftLavender,
+                                containerColor = ObsidianCard,
+                                labelColor = TextSecondary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selectedNumberId == null,
+                                borderColor = ObsidianBorder,
+                                selectedBorderColor = ElectricPurple
+                            ),
+                            modifier = Modifier.testTag("inbox_number_filter_all")
+                        )
+                        verifiedNumbers.forEach { num ->
+                            val isOld = num.replacedByNumberId != null
+                            val suffix = if (isOld) " (Nomor Lama)" else " (Aktif)"
+                            FilterChip(
+                                selected = selectedNumberId == num.id,
+                                onClick = { selectedNumberId = num.id },
+                                label = { Text("${num.e164Number}$suffix") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = PurpleGlowContainer,
+                                    selectedLabelColor = SoftLavender,
+                                    containerColor = ObsidianCard,
+                                    labelColor = TextSecondary
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selectedNumberId == num.id,
+                                    borderColor = ObsidianBorder,
+                                    selectedBorderColor = SapphireBlue
+                                ),
+                                modifier = Modifier.testTag("inbox_number_filter_${num.id}")
+                            )
+                        }
+                    }
+                }
+            }
+
             when (messagesState) {
                 is UiState.Loading -> {
                     item {
@@ -266,6 +323,7 @@ fun InboxScreen(
                         }
                     } else {
                         items(inboxMessages, key = { it.id }) { msg ->
+                            val ownerNum = numberLookup[msg.virtualNumberId]
                             SmsMessageCard(
                                 message = msg,
                                 isVerifiedOwnerNumber = isMessageFromVerifiedOwnedNumber(
@@ -273,6 +331,7 @@ fun InboxScreen(
                                     currentUserId,
                                     verifiedNumbers
                                 ),
+                                isReplacedOldNumber = ownerNum?.replacedByNumberId != null,
                                 maskOtpDefault = maskOtpDefault,
                                 hidePreview = hidePreview,
                                 otpHighlightEnabled = otpHighlightEnabled,
@@ -317,7 +376,8 @@ fun SmsMessageCard(
     onTogglePinned: () -> Unit,
     onToggleArchived: () -> Unit,
     onDelete: () -> Unit,
-    onCopiedOtp: (String) -> Unit
+    onCopiedOtp: (String) -> Unit,
+    isReplacedOldNumber: Boolean = false
 ) {
     val context = LocalContext.current
     // Hanya tampilkan/ekstrak OTP bila pesan berasal dari nomor milik pengguna terverifikasi.
@@ -460,11 +520,22 @@ fun SmsMessageCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = message.recipientNumber,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextTertiary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = message.recipientNumber,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (isReplacedOldNumber) {
+                        StatusPill(label = "Nomor Lama", tone = StatusTone.INACTIVE)
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (hidePreview) {
                         IconButton(onClick = { revealBody = !revealBody }) {

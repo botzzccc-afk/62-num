@@ -1,5 +1,5 @@
 -- Salinan schema D1 lengkap untuk dieksekusi langsung melalui Cloudflare D1 Console jika tidak memakai Wrangler.
--- Sumber otoritatif: migrations/0001_init.sql
+-- Sumber otoritatif: migrations/0001_init.sql + migrations/0002_auto_replacement.sql
 
 CREATE TABLE IF NOT EXISTS user_profiles (
   user_id TEXT PRIMARY KEY,
@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS virtual_numbers (
   e164_number TEXT NOT NULL UNIQUE,
   provider_key TEXT NOT NULL,
   provider_name TEXT NOT NULL,
+  provider_reference_id TEXT,
   number_type TEXT NOT NULL CHECK (number_type IN ('TEMPORARY', 'DEDICATED_RENTED', 'UNSUPPORTED')),
   status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'INACTIVE', 'EXPIRED')),
   exclusive INTEGER NOT NULL DEFAULT 0 CHECK (exclusive IN (0, 1)),
@@ -62,6 +63,18 @@ CREATE TABLE IF NOT EXISTS virtual_numbers (
   )),
   whatsapp_evidence_reference TEXT,
   label TEXT NOT NULL DEFAULT 'Nomor Privat +62',
+  cost_model TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK (cost_model IN ('FREE', 'PAID', 'UNKNOWN')),
+  pstn_sms_capable INTEGER NOT NULL DEFAULT 0 CHECK (pstn_sms_capable IN (0, 1)),
+  replacement_status TEXT CHECK (replacement_status IN (
+    'REPLACEMENT_PENDING',
+    'REPLACING',
+    'REPLACED',
+    'REPLACEMENT_FAILED'
+  )),
+  replacement_note TEXT,
+  replaced_by_number_id TEXT,
+  replaces_number_id TEXT,
+  auto_replace_enabled INTEGER NOT NULL DEFAULT 1 CHECK (auto_replace_enabled IN (0, 1)),
   expires_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -69,6 +82,69 @@ CREATE TABLE IF NOT EXISTS virtual_numbers (
 
 CREATE INDEX IF NOT EXISTS idx_virtual_numbers_user_created
   ON virtual_numbers (user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_virtual_numbers_expiry
+  ON virtual_numbers (status, expires_at);
+
+CREATE TABLE IF NOT EXISTS number_replacement_jobs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  old_number_id TEXT NOT NULL,
+  new_number_id TEXT,
+  status TEXT NOT NULL CHECK (status IN (
+    'REPLACEMENT_PENDING',
+    'REPLACING',
+    'REPLACED',
+    'REPLACEMENT_FAILED'
+  )),
+  reason TEXT NOT NULL CHECK (reason IN (
+    'EXPIRING_SOON',
+    'EXPIRED',
+    'MANUAL_TRIGGER'
+  )),
+  preferred_provider_key TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  next_retry_at INTEGER,
+  lock_started_at INTEGER,
+  last_error TEXT,
+  status_note TEXT,
+  old_number_released INTEGER NOT NULL DEFAULT 0 CHECK (old_number_released IN (0, 1)),
+  notified_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY (old_number_id) REFERENCES virtual_numbers(id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_replacement_active_user
+  ON number_replacement_jobs (user_id)
+  WHERE status IN ('REPLACEMENT_PENDING', 'REPLACING');
+
+CREATE INDEX IF NOT EXISTS idx_replacement_jobs_user_created
+  ON number_replacement_jobs (user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_replacement_jobs_due
+  ON number_replacement_jobs (status, next_retry_at);
+
+CREATE TABLE IF NOT EXISTS user_notifications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN (
+    'NUMBER_REPLACED',
+    'REPLACEMENT_PENDING',
+    'REPLACEMENT_FAILED'
+  )),
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  related_number_id TEXT,
+  job_id TEXT,
+  read INTEGER NOT NULL DEFAULT 0 CHECK (read IN (0, 1)),
+  created_at INTEGER NOT NULL,
+  read_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created
+  ON user_notifications (user_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS sms_messages (
   id TEXT PRIMARY KEY,
@@ -119,7 +195,10 @@ CREATE TABLE IF NOT EXISTS privacy_audit_logs (
     'REQUEST_CANCELLED',
     'HISTORY_CLEARED',
     'SMS_DELETED',
-    'ADAPTER_CHECKED'
+    'ADAPTER_CHECKED',
+    'NUMBER_REPLACED',
+    'REPLACEMENT_PENDING',
+    'REPLACEMENT_FAILED'
   )),
   summary TEXT NOT NULL,
   created_at INTEGER NOT NULL

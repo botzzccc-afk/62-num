@@ -14,28 +14,36 @@ backend/cloudflare/
 ├── tsconfig.test.json          # Kompilasi CommonJS khusus uji Node 22
 ├── .dev.vars.example           # Contoh secret lokal Wrangler (tanpa nilai rahasia)
 ├── migrations/
-│   └── 0001_init.sql           # Migration schema D1 otoritatif
+│   ├── 0001_init.sql           # Migration schema D1 awal
+│   └── 0002_auto_replacement.sql # Migration Auto Number Replacement & notifikasi
 ├── schema.sql                  # Salinan SQL lengkap untuk tempel langsung di D1 Console
 ├── src/
 │   ├── types.ts                # Tipe Env, D1 row, adapter, dan payload tervalidasi
-│   ├── validation.ts           # Validasi E.164 +62, payload bounds, SHA-256, OTP, rate limit
+│   ├── validation.ts           # Validasi E.164 +62, payload bounds, SHA-256, HMAC, OTP, rate limit
 │   ├── firebaseAuth.ts         # Verifikasi kriptografis Firebase ID Token (RS256 via Web Crypto)
-│   ├── adapters.ts             # Kontrak adapter modular (PROVIDER_NOT_CONFIGURED)
+│   ├── adapters.ts             # Kontrak multi-provider & evaluasi kelayakan gratis SMS PSTN
+│   ├── voipbinAdapter.ts       # Adapter VoIPBIN virtual +899 (non-SMS seluler)
+│   ├── replacement.ts          # Engine auto number replacement, cron sweep & retry backoff
 │   ├── db.ts                   # Query D1 berparameter terisolasi per user_id
-│   └── index.ts                # Router HTTPS Worker & seluruh endpoint API
+│   └── index.ts                # Router HTTPS Worker, Cron Trigger & seluruh endpoint API
 └── tests/
-    └── worker.test.cjs         # Uji Node 22 + node:sqlite nyata + RSA-2048 JWT
+    ├── worker.test.cjs         # Uji Node 22 + node:sqlite nyata + RSA-2048 JWT + HMAC webhook
+    ├── voipbin.test.cjs        # Uji jujur adapter VoIPBIN +899 & releaseNumber()
+    └── replacement.test.cjs    # Uji auto-replacement, aturan biaya, konkurensi & kepemilikan
 ```
 
 ## Konfigurasi Cloudflare D1
 
 - **Binding name:** `DB`
 - **Database name:** `private-number-62-db`
+- **Cron Trigger:** `0 * * * *` (setiap jam memeriksa nomor yang mendekati/mencapai kedaluwarsa dengan `REPLACEMENT_LEAD_TIME_HOURS=24`)
 - **Tabel:**
   - `user_profiles` — profil & preferensi privasi per `user_id`
   - `number_requests` — riwayat & kunci idempotensi `(user_id, id)`
-  - `virtual_numbers` — kepemilikan eksklusif (`e164_number TEXT NOT NULL UNIQUE`)
-  - `sms_messages` — SMS masuk & OTP terisolasi per `user_id`
+  - `virtual_numbers` — kepemilikan eksklusif (`e164_number TEXT NOT NULL UNIQUE`), biaya, PSTN flag, relasi pergantian, & toggle `auto_replace_enabled`
+  - `number_replacement_jobs` — antrean pergantian nomor (`REPLACEMENT_PENDING`, `REPLACING`, `REPLACED`, `REPLACEMENT_FAILED`) dengan partial unique index max 1 job aktif per `user_id`
+  - `user_notifications` — notifikasi pengguna (`NUMBER_REPLACED`, `REPLACEMENT_PENDING`, `REPLACEMENT_FAILED`)
+  - `sms_messages` — SMS masuk & OTP terisolasi per `user_id` dan `virtual_number_id`
   - `webhook_events` — ledger deduplikasi `UNIQUE(provider_key, provider_message_id)` (tanpa isi SMS/OTP)
   - `rate_limits` — jeda 15 detik & kuota 5 permintaan/jam per `user_id`
   - `privacy_audit_logs` — log aktivitas akun per `user_id`
@@ -45,13 +53,19 @@ backend/cloudflare/
 | Method | Path | Autentikasi | Fungsi |
 | --- | --- | --- | --- |
 | `GET` | `/health` | Publik | Cek status layanan & `providerStatus` |
-| `GET` | `/api/providers` | Publik | Daftar kapabilitas adapter (`PROVIDER_NOT_CONFIGURED`) |
+| `GET` | `/api/providers` | Publik | Daftar kapabilitas multi-provider & kelayakan auto-replacement |
 | `POST` | `/requestIndonesianNumber` | `Authorization: Bearer <Firebase ID Token>` | Permintaan nomor `+62` idempotent, rate-limited, recovery & retry aman |
-| `POST` | `/receiveProviderSmsWebhook` | Header `x-provider-token` | Webhook SMS resmi (abaikan `userId` payload, cek kepemilikan D1 & cegah duplikat) |
-| `GET` | `/api/bootstrap` | `Authorization: Bearer <Firebase ID Token>` | Ambil profil, nomor, permintaan, SMS, & audit log milik UID |
+| `POST` | `/receiveProviderSmsWebhook` | Header `x-provider-token` (+ opsional `x-provider-signature` HMAC-SHA256) | Webhook SMS resmi (abaikan `userId` payload, cek kepemilikan D1 & cegah duplikat) |
+| `GET` | `/api/bootstrap` | `Authorization: Bearer <Firebase ID Token>` | Ambil profil, nomor, permintaan, SMS, job replacement, notifikasi & audit log milik UID |
 | `GET` / `POST` | `/api/me` | `Authorization: Bearer <Firebase ID Token>` | Inisialisasi / baca profil akun |
 | `PUT` | `/api/me/privacy` | `Authorization: Bearer <Firebase ID Token>` | Simpan preferensi privasi & retensi (`0/7/30/90` hari) |
 | `GET` | `/api/numbers` | `Authorization: Bearer <Firebase ID Token>` | Daftar nomor virtual milik UID |
+| `POST` | `/api/numbers/:id/auto-replace` | `Authorization: Bearer <Firebase ID Token>` | Aktif/nonaktifkan auto-replacement per nomor milik UID |
+| `POST` | `/api/numbers/:id/request-replacement` | `Authorization: Bearer <Firebase ID Token>` | Picu pemeriksaan nomor pengganti gratis milik UID |
+| `GET` | `/api/replacements` | `Authorization: Bearer <Firebase ID Token>` | Daftar job pergantian nomor milik UID |
+| `GET` | `/api/notifications` | `Authorization: Bearer <Firebase ID Token>` | Daftar notifikasi pergantian nomor milik UID |
+| `POST` | `/api/notifications/read-all` | `Authorization: Bearer <Firebase ID Token>` | Tandai seluruh notifikasi milik UID dibaca |
+| `POST` | `/api/notifications/:id/read` | `Authorization: Bearer <Firebase ID Token>` | Tandai 1 notifikasi milik UID dibaca |
 | `GET` | `/api/requests` | `Authorization: Bearer <Firebase ID Token>` | Daftar permintaan nomor milik UID |
 | `POST` | `/api/requests/:requestId/cancel` | `Authorization: Bearer <Firebase ID Token>` | Batalkan permintaan `PENDING_PROVIDER` milik UID |
 | `GET` | `/api/messages` | `Authorization: Bearer <Firebase ID Token>` | Daftar SMS milik UID |
@@ -147,6 +161,32 @@ Anda dapat men-deploy melalui **GitHub integration** di Dashboard Cloudflare (re
    ```
 4. Login Google di aplikasi Android → tekan **Ajukan Nomor +62** → pastikan status yang kembali adalah `PROVIDER_NOT_CONFIGURED` tanpa nomor simulasi.
 
-### 6. Menghapus Backend Lama (Hanya Setelah Live Test Berhasil)
+### 6. Integrasi Provider VoIPBIN (Nomor Virtual `+899`)
+
+Backend sudah dilengkapi adapter resmi VoIPBIN (`src/voipbinAdapter.ts`) yang mendukung:
+
+- `GET /v1.0/available_numbers?type=virtual&page_size=20` untuk mencari nomor virtual gratis (`+899`).
+- `POST /v1.0/numbers` untuk melakukan provisi nomor dan menyimpannya ke D1 terikat ke Firebase UID pemiliknya.
+- Header autentikasi HTTPS `Cookie: accesskey=<VOIPBIN_ACCESS_KEY>` (secret **tidak** dikirim di query string URL, **tidak** dikirim ke klien Android, dan **tidak** pernah dicatat di log). `redirect: "manual"` diaktifkan agar header kredensial tidak terbawa pada redirect.
+- Pencegahan duplikasi dua lapis:
+  1. Menyaring kandidat nomor yang sudah tercatat di `virtual_numbers` sebelum memanggil `POST /v1.0/numbers`.
+  2. Constraint `UNIQUE` pada `virtual_numbers.e164_number` di D1 menolak alokasi ganda lintas pengguna (`HTTP 409`).
+- **Keterbatasan penting (`+899`):** Nomor virtual VoIPBIN berawalan `+899` adalah nomor virtual/pengujian internal VoIPBIN dan **TIDAK dapat menerima SMS/OTP dari jaringan seluler eksternal maupun WhatsApp**. Worker secara otomatis memaksa `inbound_sms_supported = 0`, `whatsapp_eligible = 0`, dan `whatsapp_support_status = 'NOT_SUPPORTED'`, serta webhook SMS tetap menolak nomor non-`+62`.
+
+#### Cara Mengaktifkan VoIPBIN di Cloudflare Dashboard (Tanpa Ubah Kode)
+
+1. Pastikan **Encrypted Secret** berikut sudah ada di **Workers & Pages → `private-number-62-worker` → Settings → Variables and Secrets**:
+   - `VOIPBIN_ACCESS_KEY` *(tipe Secret — sudah dibuat)*
+2. Opsional (jika menggunakan flow atau base URL kustom):
+   - `VOIPBIN_BASE_URL` *(default: `https://api.voipbin.net/v1.0`, wajib HTTPS tanpa query string)*
+   - `VOIPBIN_CALL_FLOW_ID` *(default: `00000000-0000-0000-0000-000000000000`, UUID)*
+   - `VOIPBIN_MESSAGE_FLOW_ID` *(default: `00000000-0000-0000-0000-000000000000`, UUID)*
+3. Untuk mengaktifkan sebagai adapter default, ubah variabel teks `PROVIDER_ADAPTER` dari `none_configured` menjadi `voipbin` di **Settings → Variables and Secrets** (atau di `wrangler.jsonc`), lalu deploy ulang secara manual.
+4. Verifikasi:
+   - `GET /health` menampilkan `"providerStatus": "VOIPBIN_VIRTUAL_CONFIGURED"`.
+   - `GET /api/providers` menampilkan adapter `voipbin` dengan `"configured": true`, `"supportsInboundSms": false`, dan `"whatsappOfficialProofAvailable": false`.
+5. Saat klien mengirim `POST /requestIndonesianNumber` dengan `providerKey: "voipbin"` (atau nilai default `"none_configured"` ketika `PROVIDER_ADAPTER = "voipbin"`), Worker memprovisi satu nomor `+899` eksklusif untuk UID terverifikasi di D1.
+
+### 7. Menghapus Backend Lama (Hanya Setelah Live Test Berhasil)
 
 Setelah seluruh pengujian live di atas berhasil, barulah Anda dapat mempertimbangkan mengarsipkan/menghapus `backend/functions/` dan bagian `functions` di `firebase.json` agar proyek benar-benar bebas dari ketergantungan Cloud Functions.

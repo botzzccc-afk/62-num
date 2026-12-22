@@ -1,9 +1,12 @@
 import type {
+  NotificationKind,
+  NumberReplacementJobRow,
   NumberRequestRow,
   PrivacyAuditLogRow,
   PrivacyEventType,
   RateLimitRow,
   SmsMessageRow,
+  UserNotificationRow,
   UserProfileRow,
   ValidatedPrivacySettingsInput,
   VerifiedFirebaseUser,
@@ -43,6 +46,13 @@ export function mapVirtualNumberDto(row: VirtualNumberRow) {
     whatsappSupportStatus: row.whatsapp_support_status,
     whatsappEvidenceReference: row.whatsapp_evidence_reference,
     label: row.label,
+    costModel: row.cost_model ?? "UNKNOWN",
+    pstnSmsCapable: row.pstn_sms_capable === 1,
+    replacementStatus: row.replacement_status ?? null,
+    replacementNote: row.replacement_note ?? null,
+    replacedByNumberId: row.replaced_by_number_id ?? null,
+    replacesNumberId: row.replaces_number_id ?? null,
+    autoReplaceEnabled: row.auto_replace_enabled !== 0,
     expiresAtMs: row.expires_at,
     createdAtMs: row.created_at,
     updatedAtMs: row.updated_at,
@@ -63,6 +73,40 @@ export function mapNumberRequestDto(row: NumberRequestRow) {
     processingAttempt: row.processing_attempt,
     createdAtMs: row.created_at,
     updatedAtMs: row.updated_at,
+  };
+}
+
+export function mapReplacementJobDto(row: NumberReplacementJobRow) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    oldNumberId: row.old_number_id,
+    newNumberId: row.new_number_id,
+    status: row.status,
+    reason: row.reason,
+    preferredProviderKey: row.preferred_provider_key,
+    attempts: row.attempts,
+    maxAttempts: row.max_attempts,
+    nextRetryAtMs: row.next_retry_at,
+    statusNote: row.status_note,
+    oldNumberReleased: row.old_number_released === 1,
+    createdAtMs: row.created_at,
+    updatedAtMs: row.updated_at,
+  };
+}
+
+export function mapNotificationDto(row: UserNotificationRow) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    kind: row.kind,
+    title: row.title,
+    body: row.body,
+    relatedNumberId: row.related_number_id,
+    jobId: row.job_id,
+    read: row.read === 1,
+    createdAtMs: row.created_at,
+    readAtMs: row.read_at,
   };
 }
 
@@ -118,6 +162,52 @@ export async function appendPrivacyLog(
     event_type: eventType,
     summary: cleanSummary,
     created_at: nowMs,
+  };
+}
+
+export async function appendUserNotification(
+  db: D1Database,
+  params: {
+    userId: string;
+    kind: NotificationKind;
+    title: string;
+    body: string;
+    relatedNumberId?: string | null;
+    jobId?: string | null;
+    nowMs: number;
+  }
+): Promise<UserNotificationRow> {
+  const id = await buildRandomId("ntf");
+  const title = params.title.trim().slice(0, 120);
+  const body = params.body.trim().slice(0, 320);
+  await db
+    .prepare(
+      `INSERT INTO user_notifications (
+         id, user_id, kind, title, body, related_number_id, job_id, read, created_at, read_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, NULL)`
+    )
+    .bind(
+      id,
+      params.userId,
+      params.kind,
+      title,
+      body,
+      params.relatedNumberId ?? null,
+      params.jobId ?? null,
+      params.nowMs
+    )
+    .run();
+  return {
+    id,
+    user_id: params.userId,
+    kind: params.kind,
+    title,
+    body,
+    related_number_id: params.relatedNumberId ?? null,
+    job_id: params.jobId ?? null,
+    read: 0,
+    created_at: params.nowMs,
+    read_at: null,
   };
 }
 
@@ -236,6 +326,32 @@ export async function listNumberRequests(
     )
     .bind(uid, LIMITS.MAX_LIST_LIMIT)
     .all<NumberRequestRow>();
+  return res.results ?? [];
+}
+
+export async function listReplacementJobs(
+  db: D1Database,
+  uid: string
+): Promise<NumberReplacementJobRow[]> {
+  const res = await db
+    .prepare(
+      `SELECT * FROM number_replacement_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`
+    )
+    .bind(uid, LIMITS.MAX_LIST_LIMIT)
+    .all<NumberReplacementJobRow>();
+  return res.results ?? [];
+}
+
+export async function listUserNotifications(
+  db: D1Database,
+  uid: string
+): Promise<UserNotificationRow[]> {
+  const res = await db
+    .prepare(
+      `SELECT * FROM user_notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`
+    )
+    .bind(uid, LIMITS.MAX_LIST_LIMIT)
+    .all<UserNotificationRow>();
   return res.results ?? [];
 }
 

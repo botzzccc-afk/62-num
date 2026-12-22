@@ -17,12 +17,18 @@
     }
   ],
   // Variabel publik non-rahasia saja.
-  // Rahasia (PROVIDER_API_KEY, PROVIDER_API_SECRET, PROVIDER_WEBHOOK_TOKEN) WAJIB diset
-  // melalui Dashboard Cloudflare -> Settings -> Variables and Secrets (Encrypted / Secret)
+  // Rahasia (PROVIDER_API_KEY, PROVIDER_API_SECRET, PROVIDER_WEBHOOK_TOKEN,
+  // PROVIDER_WEBHOOK_SIGNING_SECRET, VOIPBIN_ACCESS_KEY) WAJIB diset melalui
+  // Dashboard Cloudflare -> Settings -> Variables and Secrets (Encrypted / Secret)
   // atau via `wrangler secret put <NAMA_SECRET>`.
   "vars": {
     "FIREBASE_PROJECT_ID": "gen-lang-client-0300799252",
     "PROVIDER_ADAPTER": "none_configured",
-    "ALLOWED_ORIGINS": ""
+    "ALLOWED_ORIGINS": "",
+    "REPLACEMENT_LEAD_TIME_HOURS": "24"
+  },
+  // Cloudflare Cron Trigger (Free tier): pantau masa berlaku & jalankan retry pergantian nomor otomatis.
+  "triggers": {
+    "crons": ["0 * * * *"]
   }
 }

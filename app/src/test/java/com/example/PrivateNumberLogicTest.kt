@@ -173,6 +173,10 @@ class PrivateNumberLogicTest {
     @Test
     fun workerConfigHelper_enforcesHttpsAndMapsErrorsSafely() {
         assertEquals(
+            "https://nameless-term-6278.dikaand81.workers.dev",
+            WorkerConfigHelper.normalizeWorkerBaseUrl("https://nameless-term-6278.dikaand81.workers.dev/")
+        )
+        assertEquals(
             "https://private-number-62-worker.example.workers.dev",
             WorkerConfigHelper.normalizeWorkerBaseUrl("https://private-number-62-worker.example.workers.dev/")
         )
@@ -188,5 +192,78 @@ class PrivateNumberLogicTest {
         assertTrue(WorkerConfigHelper.mapHttpError(429, null, 14L).contains("14 detik"))
         assertTrue(WorkerConfigHelper.isRetryableRequestFailure(503))
         assertFalse(WorkerConfigHelper.isRetryableRequestFailure(400))
+
+        val pendingReplay = NumberRequestCallableHelper.parseCallableResult(
+            mapOf("requestId" to "req_p", "status" to "PENDING_PROVIDER", "idempotentReplay" to true),
+            "req_fallback"
+        )
+        assertEquals(
+            "Permintaan tercatat dan menunggu penyedia resmi (permintaan yang sama).",
+            NumberRequestCallableHelper.formatStatusMessage(pendingReplay)
+        )
+    }
+
+    @Test
+    fun replacementModels_and_voipbinExclusion_behaveHonestlyAndPreserveOldSmsOwnership() {
+        assertEquals(
+            com.example.data.model.ReplacementStatus.REPLACEMENT_PENDING,
+            com.example.data.model.ReplacementStatus.fromRaw("REPLACEMENT_PENDING")
+        )
+        assertEquals(
+            com.example.data.model.ReplacementStatus.REPLACING,
+            com.example.data.model.ReplacementStatus.fromRaw("REPLACING")
+        )
+        assertEquals(
+            com.example.data.model.ReplacementStatus.REPLACED,
+            com.example.data.model.ReplacementStatus.fromRaw("REPLACED")
+        )
+        assertEquals(
+            com.example.data.model.ReplacementStatus.REPLACEMENT_FAILED,
+            com.example.data.model.ReplacementStatus.fromRaw("REPLACEMENT_FAILED")
+        )
+        assertNull(com.example.data.model.ReplacementStatus.fromRaw("UNKNOWN"))
+
+        assertEquals(
+            com.example.data.model.CostModel.FREE,
+            com.example.data.model.CostModel.fromRaw("FREE")
+        )
+        assertEquals(
+            com.example.data.model.CostModel.PAID,
+            com.example.data.model.CostModel.fromRaw("PAID")
+        )
+        assertEquals(
+            com.example.data.model.CostModel.UNKNOWN,
+            com.example.data.model.CostModel.fromRaw("BAD_VALUE")
+        )
+
+        val voipbin = NumberProviderRegistry.providers.first {
+            it.key == NumberProviderRegistry.VOIPBIN_ADAPTER_KEY
+        }
+        assertFalse(voipbin.supportsExternalSms)
+        assertFalse(voipbin.supportsInboundSmsWebhook)
+        assertFalse(voipbin.eligibleForAutoReplacement)
+        assertFalse(voipbin.whatsappOfficialProof)
+
+        // Histori SMS nomor lama yang sudah digantikan tetap valid hanya untuk UID pemiliknya
+        val oldReplacedOwned = VirtualNumber(
+            id = "num_old",
+            userId = "uid_alice",
+            e164Number = "+6281200001111",
+            status = "EXPIRED",
+            exclusive = true,
+            replacementStatus = "REPLACED",
+            replacedByNumberId = "num_new"
+        )
+        val oldSms = SmsMessage(
+            id = "msg_old",
+            userId = "uid_alice",
+            virtualNumberId = "num_old",
+            recipientNumber = "+6281200001111",
+            body = "OTP Lama 123456"
+        )
+        val foreignSms = oldSms.copy(userId = "uid_bob")
+
+        assertTrue(isMessageFromVerifiedOwnedNumber(oldSms, "uid_alice", listOf(oldReplacedOwned)))
+        assertFalse(isMessageFromVerifiedOwnedNumber(foreignSms, "uid_alice", listOf(oldReplacedOwned)))
     }
 }

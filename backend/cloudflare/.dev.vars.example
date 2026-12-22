@@ -5,3 +5,12 @@
 PROVIDER_API_KEY=
 PROVIDER_API_SECRET=
 PROVIDER_WEBHOOK_TOKEN=
+# Opsional: verifikasi HMAC-SHA256 header x-provider-signature pada webhook SMS
+PROVIDER_WEBHOOK_SIGNING_SECRET=
+
+# Secret resmi VoIPBIN (wajib disimpan di Cloudflare Workers Secrets, jangan di kode/frontend):
+VOIPBIN_ACCESS_KEY=
+# Opsional (default: https://api.voipbin.net/v1.0 dan nil UUID 00000000-0000-0000-0000-000000000000):
+# VOIPBIN_BASE_URL=https://api.voipbin.net/v1.0
+# VOIPBIN_CALL_FLOW_ID=00000000-0000-0000-0000-000000000000
+# VOIPBIN_MESSAGE_FLOW_ID=00000000-0000-0000-0000-000000000000

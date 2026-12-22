@@ -3,6 +3,8 @@ package com.example.data.worker
 import android.util.Log
 import com.example.data.functions.NumberRequestCallableHelper
 import com.example.data.functions.NumberRequestCallableResult
+import com.example.data.model.AppNotification
+import com.example.data.model.NumberReplacementJob
 import com.example.data.model.NumberRequest
 import com.example.data.model.PreferredNumberType
 import com.example.data.model.PrivacyAuditLog
@@ -30,7 +32,15 @@ data class WorkerBootstrapData(
     val virtualNumbers: List<VirtualNumber>,
     val numberRequests: List<NumberRequest>,
     val messages: List<SmsMessage>,
-    val privacyLogs: List<PrivacyAuditLog>
+    val privacyLogs: List<PrivacyAuditLog>,
+    val replacementJobs: List<NumberReplacementJob> = emptyList(),
+    val notifications: List<AppNotification> = emptyList()
+)
+
+data class ReplacementTriggerResult(
+    val status: String,
+    val newNumberId: String?,
+    val statusNote: String
 )
 
 class WorkerApiException(
@@ -180,8 +190,12 @@ class WorkerApiClient(
         bodyText: String?
     ): Pair<Int, String> {
         val url = URL(urlString)
+        check(url.protocol.equals("https", ignoreCase = true)) {
+            "Koneksi ke Cloudflare Worker wajib menggunakan HTTPS."
+        }
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            instanceFollowRedirects = false
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             useCaches = false
@@ -299,6 +313,32 @@ class WorkerApiClient(
         executeAuthenticated("POST", "/api/privacy-logs", payload)
     }
 
+    suspend fun setNumberAutoReplace(numberId: String, enabled: Boolean) {
+        val encoded = URLEncoder.encode(numberId, StandardCharsets.UTF_8.name())
+        val payload = JSONObject().apply { put("enabled", enabled) }
+        executeAuthenticated("POST", "/api/numbers/$encoded/auto-replace", payload)
+    }
+
+    suspend fun requestNumberReplacement(numberId: String): ReplacementTriggerResult {
+        val encoded = URLEncoder.encode(numberId, StandardCharsets.UTF_8.name())
+        val raw = executeAuthenticated("POST", "/api/numbers/$encoded/request-replacement", JSONObject())
+        val obj = JSONObject(raw)
+        return ReplacementTriggerResult(
+            status = obj.optString("status", "REPLACEMENT_PENDING"),
+            newNumberId = obj.optString("newNumberId").takeIf { it.isNotBlank() && it != "null" },
+            statusNote = obj.optString("statusNote").ifBlank { "Pemeriksaan nomor pengganti selesai dijadwalkan." }
+        )
+    }
+
+    suspend fun markNotificationRead(notificationId: String) {
+        val encoded = URLEncoder.encode(notificationId, StandardCharsets.UTF_8.name())
+        executeAuthenticated("POST", "/api/notifications/$encoded/read", JSONObject())
+    }
+
+    suspend fun markAllNotificationsRead() {
+        executeAuthenticated("POST", "/api/notifications/read-all", JSONObject())
+    }
+
     private fun parseErrorPayload(raw: String): Triple<String?, Long?, String?> {
         if (raw.isBlank()) return Triple(null, null, null)
         return try {
@@ -322,12 +362,16 @@ class WorkerApiClient(
         val requests = parseArray(obj.optJSONArray("numberRequests")) { parseNumberRequestJson(it) }
         val messages = parseArray(obj.optJSONArray("messages")) { parseSmsMessageJson(it) }
         val logs = parseArray(obj.optJSONArray("privacyLogs")) { parsePrivacyLogJson(it) }
+        val replacementJobs = parseArray(obj.optJSONArray("replacementJobs")) { parseReplacementJobJson(it) }
+        val notifications = parseArray(obj.optJSONArray("notifications")) { parseNotificationJson(it) }
         return WorkerBootstrapData(
             profile = profile,
             virtualNumbers = numbers,
             numberRequests = requests,
             messages = messages,
-            privacyLogs = logs
+            privacyLogs = logs,
+            replacementJobs = replacementJobs,
+            notifications = notifications
         )
     }
 
@@ -375,6 +419,17 @@ class WorkerApiClient(
         whatsappEvidenceReference = obj.optString("whatsappEvidenceReference")
             .takeIf { it.isNotBlank() && it != "null" },
         label = obj.optString("label"),
+        costModel = obj.optString("costModel", "UNKNOWN"),
+        pstnSmsCapable = obj.optBoolean("pstnSmsCapable", false),
+        replacementStatus = obj.optString("replacementStatus")
+            .takeIf { it.isNotBlank() && it != "null" },
+        replacementNote = obj.optString("replacementNote")
+            .takeIf { it.isNotBlank() && it != "null" },
+        replacedByNumberId = obj.optString("replacedByNumberId")
+            .takeIf { it.isNotBlank() && it != "null" },
+        replacesNumberId = obj.optString("replacesNumberId")
+            .takeIf { it.isNotBlank() && it != "null" },
+        autoReplaceEnabled = obj.optBoolean("autoReplaceEnabled", true),
         expiresAt = if (obj.has("expiresAtMs") && !obj.isNull("expiresAtMs")) {
             millisToTimestamp(obj.optLong("expiresAtMs", 0L))
         } else {
@@ -382,6 +437,46 @@ class WorkerApiClient(
         },
         createdAt = millisToTimestamp(obj.optLong("createdAtMs", 0L)),
         updatedAt = millisToTimestamp(obj.optLong("updatedAtMs", 0L))
+    )
+
+    private fun parseReplacementJobJson(obj: JSONObject): NumberReplacementJob = NumberReplacementJob(
+        id = obj.optString("id"),
+        userId = obj.optString("userId"),
+        oldNumberId = obj.optString("oldNumberId"),
+        newNumberId = obj.optString("newNumberId").takeIf { it.isNotBlank() && it != "null" },
+        status = obj.optString("status", "REPLACEMENT_PENDING"),
+        reason = obj.optString("reason", "EXPIRING_SOON"),
+        preferredProviderKey = obj.optString("preferredProviderKey")
+            .takeIf { it.isNotBlank() && it != "null" },
+        attempts = obj.optLong("attempts", 0L),
+        maxAttempts = obj.optLong("maxAttempts", 5L),
+        nextRetryAt = if (obj.has("nextRetryAtMs") && !obj.isNull("nextRetryAtMs")) {
+            millisToTimestamp(obj.optLong("nextRetryAtMs", 0L))
+        } else {
+            null
+        },
+        statusNote = obj.optString("statusNote").takeIf { it.isNotBlank() && it != "null" },
+        oldNumberReleased = obj.optBoolean("oldNumberReleased", false),
+        createdAt = millisToTimestamp(obj.optLong("createdAtMs", 0L)),
+        updatedAt = millisToTimestamp(obj.optLong("updatedAtMs", 0L))
+    )
+
+    private fun parseNotificationJson(obj: JSONObject): AppNotification = AppNotification(
+        id = obj.optString("id"),
+        userId = obj.optString("userId"),
+        kind = obj.optString("kind", "REPLACEMENT_PENDING"),
+        title = obj.optString("title"),
+        body = obj.optString("body"),
+        relatedNumberId = obj.optString("relatedNumberId")
+            .takeIf { it.isNotBlank() && it != "null" },
+        jobId = obj.optString("jobId").takeIf { it.isNotBlank() && it != "null" },
+        read = obj.optBoolean("read", false),
+        createdAt = millisToTimestamp(obj.optLong("createdAtMs", 0L)),
+        readAt = if (obj.has("readAtMs") && !obj.isNull("readAtMs")) {
+            millisToTimestamp(obj.optLong("readAtMs", 0L))
+        } else {
+            null
+        }
     )
 
     private fun parseNumberRequestJson(obj: JSONObject): NumberRequest = NumberRequest(

@@ -14,7 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -181,7 +181,7 @@ fun RequestNumberBottomSheet(
 
             GradientActionButton(
                 text = if (isBusy) "Memproses..." else "Ajukan via Backend Resmi",
-                icon = Icons.Rounded.Send,
+                icon = Icons.AutoMirrored.Rounded.Send,
                 enabled = !isBusy && purpose.trim().length >= 3,
                 testTag = "submit_number_request_button",
                 onClick = {
@@ -232,6 +232,7 @@ fun ProviderAdapterBottomSheet(
                 val tone = when (adapter.eligibility) {
                     AdapterEligibility.PROVIDER_NOT_CONFIGURED -> StatusTone.INACTIVE
                     AdapterEligibility.CONTRACT_UNBOUND -> StatusTone.BLUE
+                    AdapterEligibility.VIRTUAL_NON_SMS -> StatusTone.INACTIVE
                     AdapterEligibility.REJECTED_POLICY -> StatusTone.EXPIRED
                 }
                 ObsidianGlassCard(
@@ -262,6 +263,28 @@ fun ProviderAdapterBottomSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "• Alokasi Khusus: ${if (adapter.canAllocateDedicated) "Ya" else "Tidak"}  • SMS Eksternal (Seluler/PSTN): ${if (adapter.supportsExternalSms) "Didukung" else "Tidak Didukung"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextTertiary
+                            )
+                            Text(
+                                text = "• Webhook SMS Masuk: ${if (adapter.supportsInboundSmsWebhook) "Didukung" else "Belum"}  • Signature Webhook: ${if (adapter.webhookSignatureSupported) "Didukung" else "Token Saja"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextTertiary
+                            )
+                            Text(
+                                text = "• Kuota Gratis: ${adapter.freeQuotaLabel}  • Lepas Nomor: ${if (adapter.supportsNumberRelease) "Didukung" else "Tidak"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextTertiary
+                            )
+                            Text(
+                                text = "• Auto-Replacement +62: ${if (adapter.eligibleForAutoReplacement) "Layak" else "Tidak Layak"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (adapter.eligibleForAutoReplacement) SapphireBlue else TextTertiary
+                            )
+                        }
                         if (adapter.requiredBackendSecrets.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(

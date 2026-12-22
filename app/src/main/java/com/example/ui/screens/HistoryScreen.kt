@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Policy
@@ -37,8 +38,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.model.NumberReplacementJob
 import com.example.data.model.NumberRequest
 import com.example.data.model.PrivacyAuditLog
+import com.example.data.model.ReplacementStatus
 import com.example.data.model.SmsMessage
 import com.example.data.model.UserProfile
 import com.example.data.model.VirtualNumber
@@ -65,6 +68,7 @@ fun HistoryScreen(
     numbersState: UiState<List<VirtualNumber>>,
     messagesState: UiState<List<SmsMessage>>,
     requestsState: UiState<List<NumberRequest>>,
+    replacementJobsState: UiState<List<NumberReplacementJob>>,
     logsState: UiState<List<PrivacyAuditLog>>,
     onToggleRead: (SmsMessage) -> Unit,
     onTogglePinned: (SmsMessage) -> Unit,
@@ -80,8 +84,10 @@ fun HistoryScreen(
 
     val profile = (profileState as? UiState.Success)?.data
     val verifiedNumbers = (numbersState as? UiState.Success)?.data.orEmpty()
+    val numberLookup = remember(verifiedNumbers) { verifiedNumbers.associateBy { it.id } }
     val archivedMessages = (messagesState as? UiState.Success)?.data.orEmpty().filter { it.archived }
     val requests = (requestsState as? UiState.Success)?.data.orEmpty()
+    val replacementJobs = (replacementJobsState as? UiState.Success)?.data.orEmpty()
     val logs = (logsState as? UiState.Success)?.data.orEmpty()
 
     if (confirmClearType != null) {
@@ -203,6 +209,7 @@ fun HistoryScreen(
                             }
                         } else {
                             items(archivedMessages, key = { it.id }) { msg ->
+                                val ownerNum = numberLookup[msg.virtualNumberId]
                                 SmsMessageCard(
                                     message = msg,
                                     isVerifiedOwnerNumber = isMessageFromVerifiedOwnedNumber(
@@ -210,6 +217,7 @@ fun HistoryScreen(
                                         currentUserId,
                                         verifiedNumbers
                                     ),
+                                    isReplacedOldNumber = ownerNum?.replacedByNumberId != null,
                                     maskOtpDefault = profile?.maskOtpByDefault ?: true,
                                     hidePreview = profile?.hideMessagePreview ?: true,
                                     otpHighlightEnabled = profile?.otpHighlightEnabled ?: true,
@@ -224,19 +232,47 @@ fun HistoryScreen(
                     }
 
                     1 -> {
+                        if (replacementJobsState is UiState.Error) {
+                            item { ErrorBanner(message = replacementJobsState.message) }
+                        } else if (replacementJobs.isNotEmpty()) {
+                            item {
+                                SectionHeading(
+                                    title = "Riwayat Pergantian Nomor",
+                                    subtitle = "Pemantauan otomatis masa berlaku via Cloudflare Cron Trigger"
+                                )
+                            }
+                            items(replacementJobs, key = { "job_${it.id}" }) { job ->
+                                ReplacementJobCard(
+                                    job = job,
+                                    oldNumberLabel = numberLookup[job.oldNumberId]?.e164Number ?: job.oldNumberId,
+                                    newNumberLabel = job.newNumberId?.let { id ->
+                                        numberLookup[id]?.e164Number ?: id
+                                    }
+                                )
+                            }
+                        }
+
                         if (requestsState is UiState.Loading) {
                             item { LoadingRow() }
                         } else if (requestsState is UiState.Error) {
                             item { ErrorBanner(message = requestsState.message) }
-                        } else if (requests.isEmpty()) {
+                        } else if (requests.isEmpty() && replacementJobs.isEmpty()) {
                             item {
                                 EmptyHistoryCard(
-                                    icon = Icons.Rounded.History,
+                                    icon = Icons.Rounded.Autorenew,
                                     title = "Belum Ada Riwayat Permintaan",
-                                    body = "Setiap pengajuan nomor virtual +62 akan tercatat secara permanen hingga Anda batalkan atau hapus."
+                                    body = "Setiap pengajuan dan pergantian nomor virtual +62 akan tercatat secara permanen di akun Anda."
                                 )
                             }
-                        } else {
+                        } else if (requests.isNotEmpty()) {
+                            if (replacementJobs.isNotEmpty()) {
+                                item {
+                                    SectionHeading(
+                                        title = "Permintaan Nomor +62",
+                                        subtitle = "Catatan pengajuan awal melalui backend"
+                                    )
+                                }
+                            }
                             items(requests, key = { it.id }) { req ->
                                 NumberRequestCard(
                                     request = req,
@@ -267,6 +303,77 @@ fun HistoryScreen(
                     }
                 }
                 item { Spacer(modifier = Modifier.height(12.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplacementJobCard(
+    job: NumberReplacementJob,
+    oldNumberLabel: String,
+    newNumberLabel: String?
+) {
+    val tone = when (job.parsedStatus) {
+        ReplacementStatus.REPLACEMENT_PENDING -> StatusTone.INACTIVE
+        ReplacementStatus.REPLACING -> StatusTone.PURPLE
+        ReplacementStatus.REPLACED -> StatusTone.ACTIVE
+        ReplacementStatus.REPLACEMENT_FAILED -> StatusTone.EXPIRED
+    }
+    val reasonLabel = when (job.reason) {
+        "EXPIRED" -> "Sudah Kedaluwarsa"
+        "EXPIRING_SOON" -> "Mendekati Kedaluwarsa"
+        "MANUAL_TRIGGER" -> "Pemeriksaan Manual"
+        else -> job.reason
+    }
+    val retryStr = job.nextRetryAt?.toDate()?.let {
+        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.forLanguageTag("id-ID")).format(it)
+    }
+
+    ObsidianGlassCard(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StatusPill(label = job.parsedStatus.labelId, tone = tone)
+                Text(
+                    text = "Percobaan ${job.attempts}/${job.maxAttempts}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextTertiary
+                )
+            }
+            Text(
+                text = "Dari: $oldNumberLabel",
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary
+            )
+            if (!newNumberLabel.isNullOrBlank()) {
+                Text(
+                    text = "Ke: $newNumberLabel",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SapphireBlue
+                )
+            }
+            Text(
+                text = "Alasan: $reasonLabel • Nomor lama dilepas: ${if (job.oldNumberReleased) "Ya" else "Belum"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
+            if (retryStr != null && job.parsedStatus == ReplacementStatus.REPLACEMENT_PENDING) {
+                Text(
+                    text = "Jadwal retry berikutnya: $retryStr",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextTertiary
+                )
+            }
+            if (!job.statusNote.isNullOrBlank()) {
+                Text(
+                    text = job.statusNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextTertiary
+                )
             }
         }
     }
